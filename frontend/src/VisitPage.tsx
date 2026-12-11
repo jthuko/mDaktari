@@ -1,22 +1,23 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, inputData, useAction } from './account-api'
+import { api, inputData, useAction, useResource } from './account-api'
 import { localTime } from './visit-time'
 import { PaymentSummary, type Quote, type VisitPayment } from './SimulatedPayments'
 import { money } from './payment-money'
+import { FavoriteToggle, type FavoriteClinician } from './Favorites'
 import { CompletionActions, type VisitCompletion } from './VisitCompletion'
 import LocationFields, { type County, type ProfileResponse, type ServiceArea } from './LocationFields'
 
-type Candidate = { id: string; name: string }
+type Candidate = { id: string; name: string; isFavorite: boolean }
 type Slot = { id: string; countyCode: number; startsAt: string; timeZoneId: string }
 type Visit = Slot & VisitCompletion & { profession: string; town?: string; address?: string; recipientName?: string;
-  payment?: VisitPayment | null; expectedPayoutMinor?: number | null; currency?: string | null }
+  clinician?: { id: string; name: string }; payment?: VisitPayment | null; expectedPayoutMinor?: number | null; currency?: string | null }
 type Dashboard = { approved: boolean; slots: Slot[]; offers: Visit[]; assigned: Visit[] }
 
 const labels: Record<string, string> = {
   Awaiting: 'Awaiting a clinician', Confirmed: 'Confirmed', Cancelled: 'Cancelled', NoMatch: 'No match',
   Completed: 'Completed', Disputed: 'Under staff review',
 }
-function TimeZoneHint({ area, id }: { area: ServiceArea | null; id: string }) {
+export function TimeZoneHint({ area, id }: { area: ServiceArea | null; id: string }) {
   const path = area ? 'coverage/time-zone?' + new URLSearchParams({
     countryCode: area.countryCode, countyCode: String(area.countyCode),
   }) : null
@@ -40,17 +41,7 @@ function TimeZoneHint({ area, id }: { area: ServiceArea | null; id: string }) {
   </small>
 }
 
-function useResource<T>(path: string) {
-  const [data, setData] = useState<T>()
-  const [error, setError] = useState('')
-  useEffect(() => {
-    let active = true
-    api<T>(path).then(value => { if (active) setData(value) })
-      .catch(failure => { if (active) setError(failure.message) })
-    return () => { active = false }
-  }, [path])
-  return { data, setData, error }
-}
+
 
 export function ProfileForm() {
   const { data: record, setData, error: loadError } = useResource<ProfileResponse>('account/profile')
@@ -83,12 +74,24 @@ export function RequestVisit() {
   const [selectedArea, setSelectedArea] = useState<ServiceArea | null | undefined>()
   const area = selectedArea === undefined ? account?.profile ?? null : selectedArea
   const { error, busy, run } = useAction()
-  const [mode, setMode] = useState('Automatic')
+  const [linkedId] = useState(() => new URLSearchParams(location.search).get('clinician') ?? '')
+  const { data: favorites } = useResource<FavoriteClinician[]>('visits/favorites')
+  const linked = favorites?.find(clinician => clinician.id === linkedId)
+  const [mode, setMode] = useState(linkedId ? 'Choose' : 'Automatic')
+  const [selectedId, setSelectedId] = useState(linkedId)
+  const [profession, setProfession] = useState<string>()
+  const [unavailable, setUnavailable] = useState(false)
   const [caregiver, setCaregiver] = useState(false)
   const [candidates, setCandidates] = useState<Candidate[]>()
   const [key] = useState(() => crypto.randomUUID())
   const [quote, setQuote] = useState<Quote>()
-  const reset = () => { setCandidates(undefined); setQuote(undefined) }
+  const reset = () => { setCandidates(undefined); setQuote(undefined); setUnavailable(false) }
+  const selected = candidates?.find(candidate => candidate.id === selectedId)
+
+  function updateFavorite(id: string, saved: boolean) {
+    setCandidates(previous => previous?.map(candidate => candidate.id === id ? { ...candidate, isFavorite: saved } : candidate)
+      .sort((first, second) => Number(second.isFavorite) - Number(first.isFavorite) || first.name.localeCompare(second.name)))
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     const data = inputData(event)
@@ -96,7 +99,9 @@ export function RequestVisit() {
       profession: data.profession, localStart: data.time }
     void run(async () => {
       if (mode === 'Choose' && !candidates) {
-        setCandidates(await api<Candidate[]>('visits/options', 'POST', search))
+        const matches = await api<Candidate[]>('visits/options', 'POST', search)
+        setCandidates(matches)
+        setUnavailable(Boolean(selectedId) && !matches.some(candidate => candidate.id === selectedId))
         return
       }
       if (!quote) {
@@ -107,11 +112,11 @@ export function RequestVisit() {
         await api('visits', 'POST', {
           ...search, requestKey: key, mode, town: data.town, address: data.address,
           forSomeoneElse: caregiver, recipientName: data.recipientName,
-          authorizedCaregiver: data.authority === 'on', clinicianId: data.clinicianId,
+          authorizedCaregiver: data.authority === 'on', clinicianId: mode === 'Choose' ? selected?.id : null,
           quotedTotalMinor: quote?.totalMinor, quotedCurrency: quote?.currency,
         })
       } catch (failure) {
-        setQuote(undefined)
+        reset()
         throw failure
       }
       location.assign('/visits')
@@ -134,26 +139,38 @@ export function RequestVisit() {
       <LocationFields initial={account.profile} onChange={reset} onLocationChange={setSelectedArea} />
       <label>Town or neighbourhood<input name="town" required maxLength={120} /></label>
       <label>Visit address or landmark<textarea name="address" required maxLength={350} /></label>
-      <label>Profession<select name="profession" onChange={reset}><option>Doctor</option><option>Nurse</option><option>Physiotherapist</option></select></label>
+      <label>Profession<select name="profession" value={profession ?? linked?.profession ?? 'Doctor'}
+        onChange={event => { setProfession(event.target.value); reset() }}><option>Doctor</option><option>Nurse</option><option>Physiotherapist</option></select></label>
       <div>
         <label>Preferred date and time (local time)<input name="time" type="datetime-local" aria-describedby="visit-time-zone" required onChange={reset} /></label>
         <TimeZoneHint id="visit-time-zone" area={area} />
       </div>
       <fieldset>
         <legend>Clinician preference</legend>
-        <label className="check"><input type="radio" name="mode" checked={mode === 'Automatic'} onChange={() => setMode('Automatic')} /> Find a clinician for me</label>
-        <label className="check"><input type="radio" name="mode" checked={mode === 'Choose'} onChange={() => setMode('Choose')} /> Choose a clinician</label>
+        <label className="check"><input type="radio" name="mode" checked={mode === 'Automatic'} onChange={() => { setMode('Automatic'); reset() }} /> Find a clinician for me</label>
+        <label className="check"><input type="radio" name="mode" checked={mode === 'Choose'} onChange={() => { setMode('Choose'); reset() }} /> Choose a clinician</label>
       </fieldset>
       <p>Matches use county service coverage and availability for your selected time.</p>
+      {mode === 'Choose' && linked && !candidates && <p>Selected clinician <strong>{linked.name}</strong>. Choose a location and time, then check their availability.</p>}
+      {mode === 'Choose' && unavailable &&
+        <p role="status">{linked?.id === selectedId ? linked.name : 'The selected clinician'} is unavailable for this visit.
+          {' '}Choose another clinician, change the time or location, or ask mDaktari to find one.</p>}
       {mode === 'Choose' && (candidates === undefined
         ? <button className="button" disabled={busy}>Find available clinicians</button>
-        : candidates.length > 0 ? <label>Available clinician<select name="clinicianId" defaultValue="" required>
-          <option value="" disabled>Choose a clinician</option>
-          {candidates.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
-        </select></label> : <p role="status">No match. Choose another time or county.</p>)}
+        : candidates.length > 0
+          ? <fieldset>
+            <legend>Available clinicians</legend>
+            {candidates.map(candidate => <div key={candidate.id} className="hero-actions">
+              <label className="check"><input type="radio" name="clinicianId" value={candidate.id} checked={selectedId === candidate.id}
+                onChange={() => { setSelectedId(candidate.id); setUnavailable(false); setQuote(undefined) }} required />
+                {candidate.name}{candidate.isFavorite ? ' (Favorite)' : ''}</label>
+              <FavoriteToggle clinician={candidate} saved={candidate.isFavorite} onChange={saved => updateFavorite(candidate.id, saved)} />
+            </div>)}
+          </fieldset>
+          : <p role="status">No eligible clinicians at this time. Choose another time or county.</p>)}
       {quote && <p role="status"><strong>Simulated payment</strong> · Total {money(quote.totalMinor, quote.currency)}.
         {' '}You can place the simulated hold from My visits.</p>}
-      {(mode === 'Automatic' || Boolean(candidates?.length)) && <button className="button" disabled={busy}>
+      {(mode === 'Automatic' || Boolean(selected)) && <button className="button" disabled={busy}>
         {quote ? 'Agree to total and request visit' : 'Continue with visit request'}
       </button>}
     </form>}
@@ -174,6 +191,7 @@ function Details({ visit, counties }: { visit: Visit; counties?: County[] }) {
 
 export function MyVisits() {
   const { data: visits, setData, error: loadError } = useResource<Visit[]>('visits')
+  const { data: favorites, setData: setFavorites, error: favoriteError } = useResource<Array<{ id: string }>>('visits/favorites')
   const { data: counties } = useResource<County[]>('coverage/counties')
   const { error, busy, run } = useAction()
   function refresh(visitId?: string, action?: 'hold' | 'cancel') {
@@ -185,8 +203,10 @@ export function MyVisits() {
   return <>
     <h1>My visits</h1>
     <div className="hero-actions"><a className="button" href="/visits/request">Request a home visit</a>
+      <a href="/visits/favorites">Favorite clinicians</a>
       <button className="text-button" onClick={() => refresh()} disabled={busy}>Refresh visits</button></div>
     {(error || loadError) && <p role="alert">{error || loadError}</p>}
+    {favoriteError && <p role="alert">Favorites could not be loaded. Refresh the page to try again.</p>}
     {!visits && !loadError && <p role="status">Loading your visits…</p>}
     {visits?.length === 0 && <p>You have no visits yet.</p>}
     {visits?.map(visit => <article className="review-card" key={visit.id}>
@@ -197,6 +217,13 @@ export function MyVisits() {
         <button className="button" onClick={() => refresh(visit.id, 'hold')} disabled={busy}>
           Place simulated hold for {money(visit.payment.quote.totalMinor, visit.payment.quote.currency)}
         </button>}
+      {visit.clinician && <p>Clinician {visit.clinician.name}</p>}
+      {visit.clinician && favorites && new Date(visit.startsAt).getTime() <= Date.now() &&
+        <FavoriteToggle clinician={visit.clinician} saved={favorites.some(row => row.id === visit.clinician?.id)}
+          onChange={saved => {
+            const id = visit.clinician!.id
+            setFavorites(rows => saved ? [...(rows ?? []), { id }] : rows?.filter(row => row.id !== id))
+          }} />}
       <CompletionActions visit={visit} side="patient" refresh={async () => setData(await api<Visit[]>('visits'))} />
       {visit.status && ['Awaiting', 'Confirmed'].includes(visit.status) && new Date(visit.startsAt).getTime() > Date.now() &&
         <button className="text-button" onClick={() => refresh(visit.id, 'cancel')} disabled={busy}>Cancel visit</button>}

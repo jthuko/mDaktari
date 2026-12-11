@@ -79,7 +79,7 @@ The solution test command above also exercises patient and clinician role bounda
 - [Sign up](http://localhost:5173/register), choose Kenya and a county, and then sign in. Use [Account](http://localhost:5173/account) to update your display name and default location. Existing accounts keep their credentials and can add their location.
 - Clinicians submit an application. After staff approval, use [Clinician offers](http://localhost:5173/clinician/offers) to publish a one-hour opening for a service county. Service counties are independent of the clinician account location.
 - Patients use [Request a home visit](http://localhost:5173/visits/request). Enter the same Kenya-local appointment start as the clinician opening, choose a profession, and request a match or select one of the eligible clinicians. [My visits](http://localhost:5173/visits) shows the result. Use Refresh visits after the clinician accepts or declines.
-- This local iteration matches on approved profession, service county, and active openings. It does not collect map pins or calculate distance. SMS and WhatsApp booking can be exercised with the local simulators below. Assisted phone booking remains planned. Use synthetic addresses and recipients for local review.
+- This local iteration matches on approved profession, service county, and active openings. It does not collect map pins or calculate distance. SMS and WhatsApp booking can be exercised with the local simulators below. Staff can record a phone booking through the MFA-protected workflow below. Use synthetic addresses and recipients for local review.
 
 Run `dotnet test mDaktari.slnx` with the SQL Server connection configured above. The suite migrates fresh disposable databases, checks upgrade behavior from the previous schema, and exercises role boundaries, record privacy, assignment retries and overlapping acceptance.
 
@@ -124,6 +124,19 @@ The test creates a disposable database, queues a release, and starts a worker wi
 
 For a manual rehearsal on a disposable simulator database, keep only one test worker running. Set `SimulatedPayments__PauseAfterReleaseReceipt=true` and `SimulatedPayments__LeaseSeconds=5` before starting it. Queue a fully confirmed visit's release in staff payment review, terminate that worker after it prints the receipt marker, remove the pause setting, and restart against the same database. Refresh payment review after the lease expires. The same release should show **Succeeded** and the payment **Settled**.
 A real partner still requires sandbox credentials, a verified custody and release contract, signed callbacks, transaction queries, and evidence of settlement and full refunds on each enabled payment rail. See the [implementation status](docs/IMPLEMENTATION_STATUS.md).
+
+## Staff-assisted phone booking
+
+1. Sign in as staff and complete the authenticator challenge. Open [Assist a caller](http://localhost:5173/staff/phone-bookings) from the clinician review queue.
+2. Enter a synthetic callback number and the visit details. For a nurse demo, have an approved nurse publish a matching opening at [Clinician offers](http://localhost:5173/clinician/offers). Use the same county and East Africa Time.
+3. Choose **Review with caller**, read back the details and quoted total, record the caller's agreement, and submit. Read back the booking reference and immediate status.
+4. With the payment simulator enabled in both the API and worker, choose **Request simulated hold**. Use **Refresh status** until the worker verifies the hold and the status becomes **Awaiting a clinician**. Have the clinician accept and refresh again to see **Clinician confirmed**.
+
+The phone request has no caller web account. The callback number is stored with the staff intake audit, with the staff user, time and agreement. A booking reference identifies a record. The project has no approved caller-verification policy, so follow-up disclosure and phone-based patient confirmation are outside this workflow. Staff booking and hold actions do not confirm the visit for the patient.
+
+```powershell
+dotnet test mDaktari.slnx --filter FullyQualifiedName~Staff_phone_booking_requires_mfa_and_a_verified_hold_without_creating_an_account
+```
 
 ## Local SMS and WhatsApp booking
 

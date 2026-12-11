@@ -8,7 +8,7 @@ public sealed class Visit
 {
     public Guid Id { get; set; }
     public Guid RequestKey { get; set; }
-    public required string PatientId { get; set; }
+    public string? PatientId { get; set; }
     public string SourceChannel { get; set; } = "Web";
     public required string CountryCode { get; set; }
     public int CountyCode { get; set; }
@@ -50,9 +50,12 @@ public static class VisitModels
         VisitReviewModels.Configure(modelBuilder);
         VisitPayment.Configure(modelBuilder);
         BookingConversation.Configure(modelBuilder);
+        PhoneBookingIntake.Configure(modelBuilder);
+        ClinicianFavorite.Configure(modelBuilder);
         var visits = modelBuilder.Entity<Visit>();
         visits.Property(row => row.SourceChannel).HasMaxLength(12).HasDefaultValue("Web");
         visits.HasIndex(row => new { row.PatientId, row.RequestKey }).IsUnique();
+        visits.HasIndex(row => row.RequestKey).IsUnique().HasFilter("[SourceChannel] = 'Phone'");
         visits.HasIndex(row => new { row.AssignedClinicianId, row.StartsAt }).IsUnique()
             .HasFilter("[AssignedClinicianId] IS NOT NULL AND [Status] <> 'Cancelled'");
         visits.HasOne<IdentityUser>().WithMany().HasForeignKey(row => row.PatientId).OnDelete(DeleteBehavior.Restrict);
@@ -66,7 +69,12 @@ public static class VisitModels
         visits.Property(row => row.Town).HasMaxLength(120);
         visits.Property(row => row.Address).HasMaxLength(350);
         visits.Property(row => row.RecipientName).HasMaxLength(160);
-        visits.ToTable(table => table.HasCheckConstraint("CK_Visits_Kenya", "[CountryCode] = 'KE'"));
+        visits.ToTable(table =>
+        {
+            table.HasCheckConstraint("CK_Visits_Kenya", "[CountryCode] = 'KE'");
+            table.HasCheckConstraint("CK_Visits_PhoneOwner",
+                "([SourceChannel] = 'Phone' AND [PatientId] IS NULL) OR ([SourceChannel] <> 'Phone' AND [PatientId] IS NOT NULL)");
+        });
 
         var slots = modelBuilder.Entity<Availability>();
         slots.HasIndex(row => new { row.ClinicianId, row.CountyCode, row.StartsAt }).IsUnique();

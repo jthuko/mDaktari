@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 export type County = { code: number; name: string }
 export type ServiceArea = { countryCode: string; countyCode: number }
@@ -18,7 +18,9 @@ export default function LocationFields({ initial, label = 'County', onChange, on
     fetch('/api/coverage/counties').then(response => {
       if (!response.ok) throw new Error('County lookup failed.')
       return response.json()
-    }).then(data => { if (active) setCounties(data) })
+    }).then((data: County[]) => {
+      if (active) setCounties(data.sort((first, second) => first.name.localeCompare(second.name, 'en-KE')))
+    })
       .catch(() => { if (active) setFailed(true) })
     return () => { active = false }
   }, [country])

@@ -1,4 +1,16 @@
-﻿import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
+
+export function useResource<T>(path: string) {
+  const [data, setData] = useState<T>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    api<T>(path).then(value => { if (active) setData(value) })
+      .catch(failure => { if (active) setError(failure.message) })
+    return () => { active = false }
+  }, [path])
+  return { data, setData, error }
+}
 
 export async function api<T = void>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const headers = new Headers()

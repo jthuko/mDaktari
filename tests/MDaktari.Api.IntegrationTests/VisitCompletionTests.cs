@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using MDaktari.Api.Coverage;
 using MDaktari.Api.Visits;
 using Microsoft.AspNetCore.Identity;
@@ -161,9 +161,9 @@ public sealed partial class CountyDirectoryTests
     private static string Complete(Guid id) => $"visits/{id}/complete";
     private static string ClinicianComplete(Guid id) => $"clinician/visits/{id}/complete";
 
-    private static async Task AssertCode(HttpClient client, string path, HttpStatusCode code, object? data = null)
+    private static async Task AssertCode(HttpClient client, string path, HttpStatusCode code, object? data = null, HttpMethod? method = null)
     {
-        using var result = await Mutate(client, path, data);
+        using var result = await Mutate(client, path, data, method);
         Assert.True(result.StatusCode == code, $"{path}: expected {code}, got {result.StatusCode}: {await result.Content.ReadAsStringAsync()}");
     }
 }

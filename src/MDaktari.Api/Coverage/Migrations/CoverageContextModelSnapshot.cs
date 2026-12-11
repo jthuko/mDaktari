@@ -531,6 +531,21 @@ namespace MDaktari.Api.Coverage.Migrations
                     b.ToTable("BookingMessage");
                 });
 
+            modelBuilder.Entity("MDaktari.Api.Visits.ClinicianFavorite", b =>
+                {
+                    b.Property<string>("PatientId")
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("ClinicianId")
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("PatientId", "ClinicianId");
+
+                    b.HasIndex("ClinicianId");
+
+                    b.ToTable("ClinicianFavorite");
+                });
+
             modelBuilder.Entity("MDaktari.Api.Visits.PaymentLedgerEntry", b =>
                 {
                     b.Property<Guid>("VisitId")
@@ -621,6 +636,33 @@ namespace MDaktari.Api.Coverage.Migrations
                     b.HasIndex("Status", "NextAttemptAt");
 
                     b.ToTable("PaymentOperation");
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.PhoneBookingIntake", b =>
+                {
+                    b.Property<Guid>("VisitId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CallbackNumber")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<bool>("CallerAgreed")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("VisitId");
+
+                    b.HasIndex("CreatedBy");
+
+                    b.ToTable("PhoneBookingIntake");
                 });
 
             modelBuilder.Entity("MDaktari.Api.Visits.ProviderPaymentReceipt", b =>
@@ -714,7 +756,6 @@ namespace MDaktari.Api.Coverage.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.Property<string>("PatientId")
-                        .IsRequired()
                         .HasColumnType("nvarchar(450)");
 
                     b.Property<string>("PreferredClinicianId")
@@ -763,16 +804,23 @@ namespace MDaktari.Api.Coverage.Migrations
 
                     b.HasIndex("PreferredClinicianId");
 
+                    b.HasIndex("RequestKey")
+                        .IsUnique()
+                        .HasFilter("[SourceChannel] = 'Phone'");
+
                     b.HasIndex("AssignedClinicianId", "StartsAt")
                         .IsUnique()
                         .HasFilter("[AssignedClinicianId] IS NOT NULL AND [Status] <> 'Cancelled'");
 
                     b.HasIndex("PatientId", "RequestKey")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("[PatientId] IS NOT NULL");
 
                     b.ToTable("Visits", t =>
                         {
                             t.HasCheckConstraint("CK_Visits_Kenya", "[CountryCode] = 'KE'");
+
+                            t.HasCheckConstraint("CK_Visits_PhoneOwner", "([SourceChannel] = 'Phone' AND [PatientId] IS NULL) OR ([SourceChannel] <> 'Phone' AND [PatientId] IS NOT NULL)");
                         });
                 });
 
@@ -1225,6 +1273,21 @@ namespace MDaktari.Api.Coverage.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("MDaktari.Api.Visits.ClinicianFavorite", b =>
+                {
+                    b.HasOne("Microsoft.AspNetCore.Identity.IdentityUser", null)
+                        .WithMany()
+                        .HasForeignKey("ClinicianId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Microsoft.AspNetCore.Identity.IdentityUser", null)
+                        .WithMany()
+                        .HasForeignKey("PatientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("MDaktari.Api.Visits.PaymentLedgerEntry", b =>
                 {
                     b.HasOne("MDaktari.Api.Visits.VisitPayment", null)
@@ -1239,6 +1302,21 @@ namespace MDaktari.Api.Coverage.Migrations
                     b.HasOne("MDaktari.Api.Visits.VisitPayment", null)
                         .WithMany()
                         .HasForeignKey("VisitId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.PhoneBookingIntake", b =>
+                {
+                    b.HasOne("Microsoft.AspNetCore.Identity.IdentityUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MDaktari.Api.Visits.Visit", null)
+                        .WithOne()
+                        .HasForeignKey("MDaktari.Api.Visits.PhoneBookingIntake", "VisitId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
@@ -1268,8 +1346,7 @@ namespace MDaktari.Api.Coverage.Migrations
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityUser", null)
                         .WithMany()
                         .HasForeignKey("PatientId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityUser", null)
                         .WithMany()

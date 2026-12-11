@@ -29,12 +29,20 @@ public static partial class VisitEndpoints
         });
 
         var patient = app.MapGroup("/api/visits").RequireAuthorization(policy => policy.RequireRole(Roles.Patient));
+        MapFavorites(patient);
         patient.MapGet("", async (ClaimsPrincipal user, CoverageContext db, CancellationToken ct) =>
         {
             var id = UserId(user);
             var visits = await db.Visits.AsNoTracking().Include(row => row.Disputes).Where(row => row.PatientId == id)
                 .OrderByDescending(row => row.StartsAt).ToListAsync(ct);
-            return Results.Ok(visits.Select(PrivateView));
+            var clinicianIds = visits.Select(row => row.AssignedClinicianId).OfType<string>().Distinct().ToArray();
+            var clinicians = await db.Applications.AsNoTracking().Where(row => clinicianIds.Contains(row.ApplicantId))
+                .ToDictionaryAsync(row => row.ApplicantId,
+                    row => new Candidate { Id = row.ApplicantId, Name = row.LegalName }, ct);
+            return Results.Ok(visits.Select(row => PrivateView(row,
+                row.AssignedClinicianId is { } clinicianId
+                    ? clinicians.GetValueOrDefault(clinicianId) ?? new Candidate { Id = clinicianId, Name = "Clinician" }
+                    : null)));
         });
         patient.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal user, CoverageContext db, CancellationToken ct) =>
         {
@@ -42,11 +50,19 @@ public static partial class VisitEndpoints
             var row = await db.Visits.AsNoTracking().Include(visit => visit.Disputes).SingleOrDefaultAsync(v => v.Id == id && v.PatientId == owner, ct);
             return row is null ? Results.NotFound() : Results.Ok(PrivateView(row));
         });
-        patient.MapPost("/options", async (Search input, CoverageContext db, CancellationToken ct) =>
+        patient.MapPost("/options", async (Search input, ClaimsPrincipal user, CoverageContext db, CancellationToken ct) =>
         {
             var schedule = await ResolveSearch(input, db, ct);
             if (schedule is null) return InvalidSearch();
-            return Results.Ok(await Candidates(db, input.CountyCode, input.Profession!, schedule.Value.Utc).ToListAsync(ct));
+            var owner = UserId(user);
+            return Results.Ok(await Candidates(db, input.CountyCode, input.Profession!, schedule.Value.Utc)
+                .Select(candidate => new
+                {
+                    candidate.Id, candidate.Name,
+                    isFavorite = db.Set<ClinicianFavorite>().Any(row => row.PatientId == owner && row.ClinicianId == candidate.Id)
+                })
+                .OrderByDescending(candidate => candidate.isFavorite).ThenBy(candidate => candidate.Name).ThenBy(candidate => candidate.Id)
+                .ToListAsync(ct));
         });
         patient.MapPost("", CreateAsync);
         MapPayments(app, patient);
@@ -78,11 +94,11 @@ public static partial class VisitEndpoints
 
     // The caller owns the booking lock and commits the visit together with its own request state.
     private static async Task<(Visit? Visit, IResult? Error)> PrepareBookingAsync(CreateVisit input,
-        string owner, string source, CoverageContext db, IWebHostEnvironment environment,
-        IConfiguration configuration, CancellationToken ct)
+        string? owner, string source, CoverageContext db, IWebHostEnvironment environment,
+        IConfiguration configuration, CancellationToken ct, string? staffActor = null)
     {
         if (input.RequestKey == Guid.Empty) return (null, Results.BadRequest(new { error = "A request key is required." }));
-        var existing = await db.Visits.Include(row => row.Disputes).SingleOrDefaultAsync(row => row.PatientId == owner && row.RequestKey == input.RequestKey, ct);
+        var existing = await db.Visits.Include(row => row.Disputes).SingleOrDefaultAsync(row => row.PatientId == owner && row.SourceChannel == source && row.RequestKey == input.RequestKey, ct);
         if (existing is not null) return (existing, null);
         var schedule = await ResolveSearch(new Search(input.CountryCode, input.CountyCode, input.Profession, input.LocalStart), db, ct);
         if (schedule is null ||
@@ -93,12 +109,14 @@ public static partial class VisitEndpoints
             return (null, Results.BadRequest(new { error = "Enter a valid visit location, future appointment, clinician choice and any required caregiver details." }));
 
         var quote = CurrentQuote(environment, configuration, input.Profession!);
-        if (quote is not null && (input.QuotedTotalMinor != quote.TotalMinor || input.QuotedCurrency != quote.Currency))
+        if (input.QuotedTotalMinor != quote?.TotalMinor || input.QuotedCurrency != quote?.Currency)
             return (null, StateConflict("The visit price changed. Review the current quote before requesting again."));
 
         var preferred = input.Mode == "Choose" ? input.ClinicianId : null;
         var options = Candidates(db, input.CountyCode, input.Profession!, schedule.Value.Utc);
         var found = await options.AnyAsync(candidate => preferred == null || candidate.Id == preferred, ct);
+        if (!found && preferred is not null)
+            return (null, StateConflict("That clinician is unavailable for this visit. Choose another clinician or ask mDaktari to find one."));
         var row = new Visit
         {
             Id = Guid.NewGuid(), RequestKey = input.RequestKey, PatientId = owner, CountryCode = "KE",
@@ -111,7 +129,8 @@ public static partial class VisitEndpoints
             Payment = found && quote is not null ? new VisitPayment { Quote = quote } : null
         };
         db.Visits.Add(row);
-        AddEvent(db, row, owner, Roles.Patient, row.Status == NoMatch ? NoMatch : "Requested", DateTimeOffset.UtcNow);
+        AddEvent(db, row, staffActor ?? owner!, staffActor is null ? Roles.Patient : Roles.Staff,
+            row.Status == NoMatch ? NoMatch : "Requested", DateTimeOffset.UtcNow);
         return (row, null);
     }
 
@@ -287,13 +306,14 @@ public static partial class VisitEndpoints
     private static string UserId(ClaimsPrincipal user) => user.FindFirstValue(ClaimTypes.NameIdentifier)!;
     private static bool Valid(string? text, int max) => !string.IsNullOrWhiteSpace(text) && text.Length <= max;
 
-    private static object PrivateView(Visit row) => new
+    private static object PrivateView(Visit row, Candidate? clinician = null) => new
     {
         row.Id, row.CountryCode, row.CountyCode, row.Profession, row.Town, row.Address, row.SourceChannel,
         row.ForSomeoneElse, row.RecipientName, row.StartsAt, row.TimeZoneId,
         row.PatientConfirmedAt, row.ClinicianConfirmedAt,
         completionEligibleAt = row.StartsAt,
         review = ReviewSummary(row),
+        clinician,
         payment = row.Payment,
         status = row.Status == Awaiting && row.StartsAt <= DateTimeOffset.UtcNow ? NoMatch : row.Status
     };

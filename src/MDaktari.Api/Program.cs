@@ -67,6 +67,7 @@ app.MapClinicians();
 app.MapProfiles();
 app.MapVisits();
 app.MapBookingMessages();
+app.MapPhoneBookings();
 app.Run();
 
 public partial class Program { }

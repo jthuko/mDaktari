@@ -4,6 +4,8 @@ import { api, useAction, inputData } from './account-api'
 import LocationFields, { type ProfileResponse } from './LocationFields'
 import DisputeQueue from './DisputeQueue'
 import StaffPayments from './SimulatedPayments'
+import PhoneBooking from './PhoneBooking'
+import Favorites from './Favorites'
 import { ProfileForm, RequestVisit, MyVisits, ClinicianOffers } from './VisitPage'
 
 type Session = { signedIn: boolean; role: string | null; mfa: boolean }
@@ -224,19 +226,22 @@ export default function AccountPage({ path }: { path: string }) {
   else if (!session.signedIn) content = <p><a href="/sign-in">Sign in</a> to continue.</p>
   else if (path === '/clinician/application' && session.role === 'Clinician') content = <ClinicianForm />
   else if (path === '/staff/mfa' && session.role === 'Staff' && !session.mfa) content = <Enrollment />
+  else if (path === '/staff/phone-bookings' && session.role === 'Staff') content = session.mfa
+    ? <PhoneBooking /> : <p><a href="/staff/mfa">Set up staff MFA</a> to assist a caller.</p>
   else if (path === '/staff/payments' && session.role === 'Staff') content = session.mfa
     ? <StaffPayments /> : <p><a href="/staff/mfa">Set up staff MFA</a> to access payment review.</p>
   else if (path === '/staff/disputes' && session.role === 'Staff') content = session.mfa
     ? <DisputeQueue /> : <p><a href="/staff/mfa">Set up staff MFA</a> to access the dispute queue.</p>
   else if (path === '/staff/reviews' && session.role === 'Staff') content = session.mfa
-    ? <><p><a href="/staff/disputes">Visit dispute queue</a> · <a href="/staff/payments">Simulated payment review</a></p><ReviewQueue /></> : <p><a href="/staff/mfa">Set up staff MFA</a> to access the review queue.</p>
+    ? <><p><a className="button" href="/staff/phone-bookings">Assist a caller</a></p><p><a href="/staff/disputes">Visit dispute queue</a> · <a href="/staff/payments">Simulated payment review</a></p><ReviewQueue /></> : <p><a href="/staff/mfa">Set up staff MFA</a> to access the review queue.</p>
   else if (path === '/visits/request' && session.role === 'Patient') content = <RequestVisit />
+  else if (path === '/visits/favorites' && session.role === 'Patient') content = <Favorites />
   else if (path === '/visits' && session.role === 'Patient') content = <MyVisits />
   else if (path === '/clinician/offers' && session.role === 'Clinician') content = <ClinicianOffers />
   else if (path === '/account') content = <><h1>Your account</h1>
     {session.role === 'Clinician' && <p><a href="/clinician/application">Clinician application</a> · <a href="/clinician/offers">Availability and offers</a></p>}
     {session.role === 'Staff' && <a href={session.mfa ? '/staff/reviews' : '/staff/mfa'}>{session.mfa ? 'Review queue' : 'Set up MFA'}</a>}
-    {session.role === 'Patient' && <p><a href="/visits/request">Request a home visit</a> · <a href="/visits">My visits</a></p>}
+    {session.role === 'Patient' && <p><a href="/visits/request">Request a home visit</a> · <a href="/visits">My visits</a> · <a href="/visits/favorites">Favorite clinicians</a></p>}
     {(session.role === 'Patient' || session.role === 'Clinician') && <ProfileForm />}
   </>
   else content = <><h1>Access restricted</h1><a href="/account">Return to your account</a></>

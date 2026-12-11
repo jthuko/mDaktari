@@ -122,7 +122,7 @@ public static partial class VisitEndpoints
     };
 
     private static async Task<IResult> QueuePaymentAsync(Guid id, string kind, ClaimsPrincipal user,
-        HttpContext http, CoverageContext db, CancellationToken ct)
+        HttpContext http, CoverageContext db, CancellationToken ct, bool phoneAssisted = false)
     {
         var services = http.RequestServices;
         if (!PaymentsEnabled(services.GetRequiredService<IWebHostEnvironment>(), services.GetRequiredService<IConfiguration>()))
@@ -131,7 +131,9 @@ public static partial class VisitEndpoints
         var actor = UserId(user);
         await using var transaction = await LockAsync(db, ct);
         var visit = await db.Visits.Include(row => row.Disputes).SingleOrDefaultAsync(row => row.Id == id &&
-            (kind != "Hold" || row.PatientId == actor), ct);
+            (kind != "Hold" || (phoneAssisted
+                ? row.SourceChannel == PhoneSource && db.Set<PhoneBookingIntake>().Any(intake => intake.VisitId == row.Id && intake.CreatedBy == actor)
+                : row.PatientId == actor)), ct);
         if (visit?.Payment is not { } payment) return Results.NotFound();
 
         var operations = db.Set<PaymentOperation>();
