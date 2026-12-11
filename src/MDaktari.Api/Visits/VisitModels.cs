@@ -1,0 +1,78 @@
+﻿using MDaktari.Api.Coverage;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+
+namespace MDaktari.Api.Visits;
+
+public sealed class Visit
+{
+    public Guid Id { get; set; }
+    public Guid RequestKey { get; set; }
+    public required string PatientId { get; set; }
+    public required string CountryCode { get; set; }
+    public int CountyCode { get; set; }
+    public required string Profession { get; set; }
+    public required string Town { get; set; }
+    public required string Address { get; set; }
+    public bool ForSomeoneElse { get; set; }
+    public string? RecipientName { get; set; }
+    public DateTimeOffset StartsAt { get; set; }
+    public required string TimeZoneId { get; set; }
+    public required string Status { get; set; }
+    public string? PreferredClinicianId { get; set; }
+    public string? AssignedClinicianId { get; set; }
+    public DateTimeOffset? PatientConfirmedAt { get; set; }
+    public DateTimeOffset? ClinicianConfirmedAt { get; set; }
+    public List<VisitDispute> Disputes { get; set; } = [];
+}
+
+public sealed class Availability
+{
+    public Guid Id { get; set; }
+    public required string ClinicianId { get; set; }
+    public int CountyCode { get; set; }
+    public DateTimeOffset StartsAt { get; set; }
+    public required string TimeZoneId { get; set; }
+}
+
+public sealed class VisitDecline
+{
+    public Guid VisitId { get; set; }
+    public required string ClinicianId { get; set; }
+}
+
+public static class VisitModels
+{
+    public static void Configure(ModelBuilder modelBuilder)
+    {
+        VisitReviewModels.Configure(modelBuilder);
+        var visits = modelBuilder.Entity<Visit>();
+        visits.HasIndex(row => new { row.PatientId, row.RequestKey }).IsUnique();
+        visits.HasIndex(row => new { row.AssignedClinicianId, row.StartsAt }).IsUnique()
+            .HasFilter("[AssignedClinicianId] IS NOT NULL AND [Status] <> 'Cancelled'");
+        visits.HasOne<IdentityUser>().WithMany().HasForeignKey(row => row.PatientId).OnDelete(DeleteBehavior.Restrict);
+        visits.HasOne<IdentityUser>().WithMany().HasForeignKey(row => row.AssignedClinicianId).OnDelete(DeleteBehavior.Restrict);
+        visits.HasOne<IdentityUser>().WithMany().HasForeignKey(row => row.PreferredClinicianId).OnDelete(DeleteBehavior.Restrict);
+        visits.HasOne<County>().WithMany().HasForeignKey(row => row.CountyCode).OnDelete(DeleteBehavior.Restrict);
+        visits.Property(row => row.CountryCode).HasMaxLength(2);
+        visits.Property(row => row.TimeZoneId).HasMaxLength(100);
+        visits.Property(row => row.Profession).HasMaxLength(30);
+        visits.Property(row => row.Status).HasMaxLength(20);
+        visits.Property(row => row.Town).HasMaxLength(120);
+        visits.Property(row => row.Address).HasMaxLength(350);
+        visits.Property(row => row.RecipientName).HasMaxLength(160);
+        visits.ToTable(table => table.HasCheckConstraint("CK_Visits_Kenya", "[CountryCode] = 'KE'"));
+
+        var slots = modelBuilder.Entity<Availability>();
+        slots.HasIndex(row => new { row.ClinicianId, row.CountyCode, row.StartsAt }).IsUnique();
+        slots.Property(row => row.TimeZoneId).HasMaxLength(100);
+        slots.HasIndex(row => new { row.CountyCode, row.StartsAt });
+        slots.HasOne<IdentityUser>().WithMany().HasForeignKey(row => row.ClinicianId).OnDelete(DeleteBehavior.Restrict);
+        slots.HasOne<County>().WithMany().HasForeignKey(row => row.CountyCode).OnDelete(DeleteBehavior.Restrict);
+
+        var declines = modelBuilder.Entity<VisitDecline>();
+        declines.HasKey(row => new { row.VisitId, row.ClinicianId });
+        declines.HasOne<Visit>().WithMany().HasForeignKey(row => row.VisitId);
+        declines.HasOne<IdentityUser>().WithMany().HasForeignKey(row => row.ClinicianId).OnDelete(DeleteBehavior.Restrict);
+    }
+}

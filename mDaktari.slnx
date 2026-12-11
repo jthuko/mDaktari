@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MDaktari.Api/MDaktari.Api.csproj" />
+    <Project Path="src/MDaktari.Worker/MDaktari.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MDaktari.Api.IntegrationTests/MDaktari.Api.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

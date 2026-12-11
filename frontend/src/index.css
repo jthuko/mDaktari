@@ -1,0 +1,19 @@
+﻿:root {
+  --ink: #182e27;
+  --muted: #425b50;
+  --paper: #f4f8f5;
+  --surface: #fff;
+  --accent: #245c45;
+  --accent-dark: #143b2e;
+  --line: #b9cdc2;
+  --sage: #e0ede4;
+  color: var(--ink);
+  background: var(--paper);
+  font: 1rem/1.6 system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; }
+a { color: inherit; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+
