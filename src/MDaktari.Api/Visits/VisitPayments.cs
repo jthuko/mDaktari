@@ -12,10 +12,12 @@ public sealed class VisitPayment
 {
     public Guid VisitId { get; set; }
     public required VisitQuote Quote { get; init; }
+    public Guid? PendingOperationId { get; set; }
     public string State { get; set; } = "Quoted";
 
     public static void Configure(ModelBuilder model)
     {
+        PaymentOperation.Configure(model);
         var payment = model.Entity<VisitPayment>();
         payment.HasKey(row => row.VisitId);
         payment.Property(row => row.VisitId).ValueGeneratedNever();
@@ -49,28 +51,6 @@ public sealed record SimulatedReceipt(Guid VisitId, string Operation, long Amoun
     string ActorId, DateTimeOffset ReceivedAt);
 public sealed record PaymentLedgerEntry(Guid VisitId, string Kind, long AmountMinor, string Currency, DateTimeOffset RecordedAt);
 
-internal interface IVisitPaymentProvider
-{
-    Task<SimulatedReceipt> ReconcileOrDispatchAsync(Guid reference, string operation, VisitQuote quote,
-        string actorId, CancellationToken ct);
-}
-
-// This simulator and the ledger share a SQL transaction. An uncertain commit can be reconciled
-// by looking up the receipt under the same booking reference and operation on retry.
-internal sealed class VisitPaymentSimulator(CoverageContext db) : IVisitPaymentProvider
-{
-    public async Task<SimulatedReceipt> ReconcileOrDispatchAsync(Guid reference, string operation, VisitQuote quote,
-        string actorId, CancellationToken ct)
-    {
-        var receipts = db.Set<SimulatedReceipt>();
-        var prior = await receipts.FindAsync([reference, operation], ct);
-        if (prior is not null) return prior;
-        var receipt = new SimulatedReceipt(reference, operation, quote.TotalMinor, quote.Currency, actorId, DateTimeOffset.UtcNow);
-        receipts.Add(receipt);
-        return receipt;
-    }
-}
-
 public static partial class VisitEndpoints
 {
     private static bool PaymentsEnabled(IWebHostEnvironment environment, IConfiguration configuration) =>
@@ -96,7 +76,7 @@ public static partial class VisitEndpoints
             return Results.Ok(new { quote = CurrentQuote(environment, configuration, profession) });
         });
         patient.MapPost("/{id:guid}/hold", (Guid id, ClaimsPrincipal user, HttpContext http, CoverageContext db, CancellationToken ct) =>
-            ProcessPayment(id, "Hold", user, http, db, ct));
+            QueuePaymentAsync(id, "Hold", user, http, db, ct));
 
         var staff = app.MapGroup("/api/staff/payments").RequireAuthorization(Roles.StaffReview);
         staff.MapGet("", async (IWebHostEnvironment environment, IConfiguration configuration, CoverageContext db, CancellationToken ct) =>
@@ -104,24 +84,44 @@ public static partial class VisitEndpoints
             if (!PaymentsEnabled(environment, configuration)) return Results.Ok(Array.Empty<object>());
             var visits = await db.Visits.AsNoTracking().Include(row => row.Disputes).Where(row => row.Payment != null)
                 .OrderByDescending(row => row.StartsAt).ToListAsync(ct);
+            var operations = await db.Set<PaymentOperation>().AsNoTracking().OrderByDescending(row => row.CreatedAt)
+                .ToListAsync(ct);
+            var byVisit = operations.ToLookup(row => row.VisitId);
             return Results.Ok(visits.Select(visit => new
             {
                 visit.Id, visit.StartsAt, visit.TimeZoneId, visit.Status,
-                payment = visit.Payment, canRelease = CanRelease(visit),
-                canRefund = visit.Payment!.State is "Held" or "Settled"
+                payment = visit.Payment,
+                operation = byVisit[visit.Id].FirstOrDefault() is { } latest ? PaymentOperationView.From(latest) : null,
+                canRelease = visit.Payment!.PendingOperationId is null && CanRelease(visit),
+                canRefund = visit.Payment.PendingOperationId is null && visit.Payment.State is "Held" or "Settled"
             }));
         });
         staff.MapPost("/{id:guid}/release", (Guid id, ClaimsPrincipal user, HttpContext http, CoverageContext db, CancellationToken ct) =>
-            ProcessPayment(id, "Release", user, http, db, ct));
+            QueuePaymentAsync(id, "Release", user, http, db, ct));
         staff.MapPost("/{id:guid}/refund", (Guid id, ClaimsPrincipal user, HttpContext http, CoverageContext db, CancellationToken ct) =>
-            ProcessPayment(id, "Refund", user, http, db, ct));
+            QueuePaymentAsync(id, "Refund", user, http, db, ct));
+        staff.MapPost("/{id:guid}/operations/{operationId:guid}/reconcile", async (Guid id, Guid operationId, HttpContext http, CancellationToken ct) =>
+        {
+            if (!PaymentsEnabled(http.RequestServices.GetRequiredService<IWebHostEnvironment>(), http.RequestServices.GetRequiredService<IConfiguration>()))
+                return Results.NotFound();
+            return await http.RequestServices.GetRequiredService<PaymentProcessor>().ReconcileAsync(operationId, id, ct)
+                ? Results.Ok() : StateConflict("No matching verified simulator receipt is available.");
+        });
     }
 
     private static bool CanRelease(Visit visit) => visit.Payment?.State == "Held" && visit.Status == Completed &&
         visit.PatientConfirmedAt is not null && visit.ClinicianConfirmedAt is not null &&
         !visit.Disputes.Any(row => row.ResolvedAt is null);
 
-    private static async Task<IResult> ProcessPayment(Guid id, string operation, ClaimsPrincipal user,
+    internal static bool CanDispatch(Visit visit, string kind, DateTimeOffset now) => kind switch
+    {
+        "Hold" => visit.Payment?.State == "Quoted" && visit.Status == Awaiting && visit.StartsAt > now,
+        "Release" => CanRelease(visit),
+        "Refund" => visit.Payment?.State is "Held" or "Settled",
+        _ => false
+    };
+
+    private static async Task<IResult> QueuePaymentAsync(Guid id, string kind, ClaimsPrincipal user,
         HttpContext http, CoverageContext db, CancellationToken ct)
     {
         var services = http.RequestServices;
@@ -131,58 +131,41 @@ public static partial class VisitEndpoints
         var actor = UserId(user);
         await using var transaction = await LockAsync(db, ct);
         var visit = await db.Visits.Include(row => row.Disputes).SingleOrDefaultAsync(row => row.Id == id &&
-            (operation != "Hold" || row.PatientId == actor), ct);
+            (kind != "Hold" || row.PatientId == actor), ct);
         if (visit?.Payment is not { } payment) return Results.NotFound();
 
-        var receipt = await db.Set<SimulatedReceipt>().FindAsync([id, operation], ct);
-        if (receipt is not null)
-            return Matches(receipt, payment, operation) ? Results.Ok(payment) : StateConflict("The simulator receipt requires review.");
+        var operations = db.Set<PaymentOperation>();
+        var prior = await operations.SingleOrDefaultAsync(row => row.VisitId == id && row.Kind == kind && row.Status == "Succeeded", ct);
+        if (prior is not null) return Results.Ok(PaymentOperationView.From(prior));
 
-        var allowed = operation switch
+        // Bookings settled before durable processing already have verified ledger effects.
+        var legacy = await db.Set<SimulatedReceipt>().FindAsync([id, kind], ct);
+        if (legacy is not null)
+            return legacy.AmountMinor == payment.Quote.TotalMinor && legacy.Currency == payment.Quote.Currency
+                ? Results.Ok(payment) : StateConflict("The legacy simulator receipt requires review.");
+
+        if (payment.PendingOperationId is { } pending)
         {
-            "Hold" => payment.State == "Quoted" && visit.Status == Awaiting && visit.StartsAt > DateTimeOffset.UtcNow,
-            "Release" => CanRelease(visit),
-            "Refund" => payment.State is "Held" or "Settled",
-            _ => false
-        };
-        if (!allowed) return StateConflict("The visit or payment is not eligible for this action.");
-
-        receipt = await services.GetRequiredService<IVisitPaymentProvider>()
-            .ReconcileOrDispatchAsync(id, operation, payment.Quote, actor, ct);
-        if (!Matches(receipt, payment, operation))
-            return StateConflict("The simulator receipt requires review.");
-
-        var entries = db.Set<PaymentLedgerEntry>();
-        void Record(string kind, long amount) =>
-            entries.Add(new PaymentLedgerEntry(id, kind, amount, payment.Quote.Currency, receipt.ReceivedAt));
-
-        switch (operation)
-        {
-            case "Hold":
-                Record("Hold", payment.Quote.TotalMinor);
-                payment.State = "Held";
-                break;
-            case "Release":
-                Record("ClinicianPayout", payment.Quote.ClinicianMinor);
-                Record("Commission", payment.Quote.CommissionMinor);
-                payment.State = "Settled";
-                break;
-            case "Refund":
-                Record("PatientRefund", -payment.Quote.TotalMinor);
-                if (payment.State == "Settled")
-                {
-                    Record("ClinicianReversal", -payment.Quote.ClinicianMinor);
-                    Record("CommissionReversal", -payment.Quote.CommissionMinor);
-                }
-                payment.State = "Refunded";
-                break;
+            var current = await operations.SingleAsync(row => row.Id == pending, ct);
+            if (current.Kind != kind || current.Status == "NeedsReview")
+                return StateConflict("A payment operation is already pending or requires reconciliation.");
+            return Results.Accepted(value: PaymentOperationView.From(current));
         }
+
+        var now = DateTimeOffset.UtcNow;
+        if (!CanDispatch(visit, kind, now))
+            return StateConflict("The visit or payment is not eligible for this action.");
+
+        var operation = new PaymentOperation
+        {
+            Id = Guid.NewGuid(), VisitId = id, Kind = kind, ActorId = actor,
+            AmountMinor = payment.Quote.TotalMinor, Currency = payment.Quote.Currency,
+            CreatedAt = now, NextAttemptAt = now
+        };
+        operations.Add(operation);
+        payment.PendingOperationId = operation.Id;
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return Results.Ok(payment);
+        return Results.Accepted(value: PaymentOperationView.From(operation));
     }
-
-    private static bool Matches(SimulatedReceipt receipt, VisitPayment payment, string operation) =>
-        receipt.VisitId == payment.VisitId && receipt.Operation == operation &&
-        receipt.AmountMinor == payment.Quote.TotalMinor && receipt.Currency == payment.Quote.Currency;
 }

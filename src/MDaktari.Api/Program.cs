@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHealthChecks();
 if (builder.Environment.IsDevelopment())
-    builder.Services.AddScoped<IVisitPaymentProvider, VisitPaymentSimulator>();
+    PaymentProcessor.Register(builder.Services);
 builder.Services.AddDbContext<CoverageContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("MDaktari")));
 builder.Services.AddIdentity<IdentityUser, IdentityRole>(options =>

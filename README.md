@@ -93,13 +93,34 @@ $env:SimulatedPayments__Enabled = 'true'
 dotnet run --project src/MDaktari.Api --no-launch-profile --urls http://localhost:5080
 ```
 
-The simulator is off by default and runs only in Development. Production has no payment pricing or provider. The provisional development prices are KES 5,000 for a doctor, KES 2,500 for a nurse, and KES 3,500 for a physiotherapist. The server calculates the 15% commission in integer KES minor units, rounding to the nearest minor unit with ties rounded up. The clinician receives the rest. The quote records mDaktari as the processing-fee payer and the simulator charges zero processing fees. Configuration changes apply to new quotes. Booked amounts remain fixed.
+In a separate terminal, set the same SQL Server connection string and run the worker.
+
+```powershell
+$env:DOTNET_ENVIRONMENT = 'Development'
+$env:SimulatedPayments__Enabled = 'true'
+dotnet run --project src/MDaktari.Worker --no-launch-profile
+```
+
+The API and worker both require the Development environment and the simulator opt-in. Production has no payment pricing or provider. The provisional development prices are KES 5,000 for a doctor, KES 2,500 for a nurse, and KES 3,500 for a physiotherapist. The server calculates the 15% commission in integer KES minor units, rounding to the nearest minor unit with ties rounded up. The clinician receives the rest. The quote records mDaktari as the processing-fee payer and the simulator charges zero processing fees. Configuration changes apply to new quotes. Booked amounts remain fixed.
 
 1. Sign in with separate synthetic patient, approved clinician, and MFA staff accounts. In [Clinician offers](http://localhost:5173/clinician/offers), publish a future opening in East Africa Time.
-2. In [Request a home visit](http://localhost:5173/visits/request), select the same profession, county and appointment time. Continue to see the total and choose **Agree to total and request visit**. In [My visits](http://localhost:5173/visits) choose **Place simulated hold**. The status updates to **Funds held**.
+2. In [Request a home visit](http://localhost:5173/visits/request), select the same profession, county and appointment time. Continue to see the total and choose **Agree to total and request visit**. In [My visits](http://localhost:5173/visits) choose **Place simulated hold**. The request is queued. Refresh after the worker verifies it to see **Funds held**.
 3. Refresh Clinician offers. The clinician sees their **Expected payout** before choosing **Accept offer**.
 4. At or after the scheduled time, refresh both views and confirm the visit from each account. Use a nearby future minute for a quick demo.
-5. In [Simulated payment review](http://localhost:5173/staff/payments), staff can see the hold status and split amounts. Choose **Release simulated funds** after both confirmations and when any dispute has been resolved. Refresh My visits to see **Settled**.
+5. In [Simulated payment review](http://localhost:5173/staff/payments), staff can see the hold status and split amounts. Choose **Release simulated funds** after both confirmations and when any dispute has been resolved. Refresh the staff view to see the operation transition from **Queued** or **Processing** to **Succeeded**. Refresh My visits to see **Settled**.
 6. To exercise blocked release, check the staff page after just one confirmation or report a problem before releasing. The hold stays in place. Staff can choose **Issue full simulated refund** on a held or settled payment, and the ledger retains any original split with separate reversals when applicable.
 
-Receipts, booking payment state, and ledger effects commit in the same SQL transaction. Retry an interrupted simulator action using the same booking. The API reconciles the stored operation receipt before dispatching. A real partner still requires sandbox credentials, a verified custody and release contract, signed callbacks, transaction queries, and evidence of settlement and full refunds on each enabled payment rail. See the [implementation status](docs/IMPLEMENTATION_STATUS.md).
+The API queues each authorized operation with its booking quote and returns HTTP 202. The worker claims it for 30 seconds by default. The simulator stores its receipt in a separate SQL transaction keyed by operation ID. The worker checks that receipt before attempting dispatch, then atomically saves the verified payment state and ledger effects. Automatic retries are bounded and back off. Staff can check a stored receipt from payment review when an operation is awaiting reconciliation or needs review. An unresolved operation keeps conflicting actions disabled.
+
+### Reproduce the worker restart test
+
+From the repository root with the local SQL Server connection configured, run:
+
+```powershell
+dotnet test mDaktari.slnx --filter FullyQualifiedName~Durable_payment_recovers_after_worker_termination_and_records_each_effect_once
+```
+
+The test creates a disposable database, queues a release, and starts a worker with a five-second lease and a pause immediately after the provider receipt commits. It waits for `SIMULATOR_RELEASE_RECEIPT_COMMITTED`, checks that only the hold is in the ledger, kills the worker process, and starts two workers against the same database. It checks that the reclaimed operation succeeds with one release receipt, one clinician payout and one commission entry. The same test exercises duplicate reconciliation, pre-dispatch dispute blocking and a full refund.
+
+For a manual rehearsal on a disposable simulator database, keep only one test worker running. Set `SimulatedPayments__PauseAfterReleaseReceipt=true` and `SimulatedPayments__LeaseSeconds=5` before starting it. Queue a fully confirmed visit's release in staff payment review, terminate that worker after it prints the receipt marker, remove the pause setting, and restart against the same database. Refresh payment review after the lease expires. The same release should show **Succeeded** and the payment **Settled**.
+A real partner still requires sandbox credentials, a verified custody and release contract, signed callbacks, transaction queries, and evidence of settlement and full refunds on each enabled payment rail. See the [implementation status](docs/IMPLEMENTATION_STATUS.md).

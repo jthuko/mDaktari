@@ -13,7 +13,7 @@ namespace MDaktari.Api.IntegrationTests;
 public sealed partial class CountyDirectoryTests
 {
     [Fact]
-    public Task Simulated_payment_preserves_quote_and_records_each_effect_once() =>
+    public Task Durable_payment_recovers_after_worker_termination_and_records_each_effect_once() =>
         WithFreshDatabaseAsync(async factory =>
         {
             const string password = "Synthetic!Local2034";
@@ -65,34 +65,96 @@ public sealed partial class CountyDirectoryTests
             await AssertHeldAsync(first);
             await AssertCode(clinician, ClinicianComplete(first), HttpStatusCode.OK);
             await AssertCode(patient, Release(first), HttpStatusCode.Forbidden);
-            await Task.WhenAll(AssertCode(staff, Release(first), HttpStatusCode.OK),
-                AssertCode(staff, Release(first), HttpStatusCode.OK));
+            var releases = await Task.WhenAll(QueueAsync(staff, Release(first)), QueueAsync(staff, Release(first)));
+            Assert.Equal(releases[0], releases[1]);
+            var release = releases[0];
+            Assert.Equal("Queued", (await OperationAsync(release)).Status);
+            await AssertCode(staff, Refund(first), HttpStatusCode.Conflict);
+            Assert.False(await db.Set<ProviderPaymentReceipt>().AnyAsync(row => row.OperationId == release));
+            var connection = db.Database.GetDbConnection().ConnectionString;
+            await using (var worker = new PaymentWorkerProcess(connection, pauseAfterRelease: true))
+            {
+                await worker.WaitForReceiptAsync();
+                Assert.Equal("Processing", (await OperationAsync(release)).Status);
+                Assert.True(await db.Set<ProviderPaymentReceipt>().AnyAsync(row => row.OperationId == release));
+                await AssertHeldAsync(first);
+                await worker.KillAsync();
+            }
+            await AssertCode(patient, $"visits/{first}/reports", HttpStatusCode.OK,
+                new { requestKey = Guid.NewGuid(), category = "Other", details = "Synthetic report after dispatch" });
+            await AssertHeldAsync(first);
+
+            await using (var restarted = new PaymentWorkerProcess(connection, pauseAfterRelease: false))
+            await using (var competitor = new PaymentWorkerProcess(connection, pauseAfterRelease: false))
+                await WaitAsync(async () => (await OperationAsync(release)).Status == "Succeeded");
+            Assert.True((await OperationAsync(release)).Attempts >= 2);
+            var reconcile = $"staff/payments/{first}/operations/{release}/reconcile";
+            await Task.WhenAll(AssertCode(staff, reconcile, HttpStatusCode.OK),
+                AssertCode(staff, reconcile, HttpStatusCode.OK));
             await AssertCode(staff, Release(first), HttpStatusCode.OK);
             var split = await LedgerAsync(first);
             Assert.Equal(3, split.Count);
             Assert.Equal(250_000, split["Hold"]);
             Assert.Equal(37_500, split["Commission"]);
             Assert.Equal(212_500, split["ClinicianPayout"]);
-            Assert.Equal(2, await db.Set<SimulatedReceipt>().CountAsync(row => row.VisitId == first));
+            Assert.Equal(2, await db.Set<ProviderPaymentReceipt>().CountAsync(row => row.VisitId == first));
 
-            await Task.WhenAll(AssertCode(staff, Refund(first), HttpStatusCode.OK),
-                AssertCode(staff, Refund(first), HttpStatusCode.OK));
+            var refund = await QueueAsync(staff, Refund(first));
+            var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var testTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await using var staleScope = factory.Services.CreateAsyncScope();
+            var stale = staleScope.ServiceProvider.GetRequiredService<PaymentProcessor>().RunOneAsync(async (_, ct) =>
+            {
+                committed.SetResult();
+                await resume.Task.WaitAsync(ct);
+            }, testTimeout.Token);
+            try
+            {
+                await committed.Task.WaitAsync(testTimeout.Token);
+                await db.Set<PaymentOperation>().Where(row => row.Id == refund).ExecuteUpdateAsync(update =>
+                    update.SetProperty(row => row.LeaseExpiresAt, DateTimeOffset.UtcNow.AddSeconds(-1)));
+                var refundCallback = $"staff/payments/{first}/operations/{refund}/reconcile";
+                await Task.WhenAll(DrainOneAsync(), DrainOneAsync());
+                Assert.Equal(2, (await OperationAsync(refund)).Attempts);
+                await Task.WhenAll(AssertCode(staff, refundCallback, HttpStatusCode.OK),
+                    AssertCode(staff, refundCallback, HttpStatusCode.OK));
+            }
+            finally
+            {
+                resume.TrySetResult();
+                await stale;
+            }
+            Assert.Equal("Succeeded", (await OperationAsync(refund)).Status);
             var adjusted = await LedgerAsync(first);
             Assert.Equal(6, adjusted.Count);
             Assert.Equal(-250_000, adjusted["PatientRefund"]);
             Assert.Equal(0, adjusted["Commission"] + adjusted["CommissionReversal"]);
             Assert.Equal(0, adjusted["ClinicianPayout"] + adjusted["ClinicianReversal"]);
-            Assert.Equal(3, await db.Set<SimulatedReceipt>().CountAsync(row => row.VisitId == first));
+            Assert.Equal(3, await db.Set<ProviderPaymentReceipt>().CountAsync(row => row.VisitId == first));
 
             var disputed = await BookAsync(3);
             await HoldAndAcceptAsync(disputed, 187_500);
             await AssertCode(patient, Complete(disputed), HttpStatusCode.OK);
             await AssertCode(clinician, ClinicianComplete(disputed), HttpStatusCode.OK);
+            var blocked = await QueueAsync(staff, Release(disputed));
             await AssertCode(patient, $"visits/{disputed}/reports", HttpStatusCode.OK,
                 new { requestKey = Guid.NewGuid(), category = "Other", details = "Synthetic dispute" });
+            await DrainOneAsync();
             await AssertCode(staff, Release(disputed), HttpStatusCode.Conflict);
+            Assert.Equal("NeedsReview", (await OperationAsync(blocked)).Status);
+            Assert.False(await db.Set<ProviderPaymentReceipt>().AnyAsync(row => row.OperationId == blocked));
             await AssertHeldAsync(disputed);
-            await AssertCode(staff, Refund(disputed), HttpStatusCode.OK);
+            var disputedRefund = await QueueAsync(staff, Refund(disputed));
+            await using var callbackScope = factory.Services.CreateAsyncScope();
+            var callback = $"staff/payments/{disputed}/operations/{disputedRefund}/reconcile";
+            await callbackScope.ServiceProvider.GetRequiredService<PaymentProcessor>().RunOneAsync(async (_, _) =>
+            {
+                Assert.Equal("Processing", (await OperationAsync(disputedRefund)).Status);
+                await Task.WhenAll(AssertCode(staff, callback, HttpStatusCode.OK),
+                    AssertCode(staff, callback, HttpStatusCode.OK));
+            }, CancellationToken.None);
+            Assert.Equal("Succeeded", (await OperationAsync(disputedRefund)).Status);
             var refundedHold = await LedgerAsync(disputed);
             Assert.Equal(2, refundedHold.Count);
             Assert.Equal(-250_000, refundedHold["PatientRefund"]);
@@ -128,8 +190,11 @@ public sealed partial class CountyDirectoryTests
             {
                 var accept = $"clinician/visits/{id}/accept";
                 await AssertCode(clinician, accept, HttpStatusCode.Conflict);
-                await Task.WhenAll(AssertCode(patient, $"visits/{id}/hold", HttpStatusCode.OK),
-                    AssertCode(patient, $"visits/{id}/hold", HttpStatusCode.OK));
+                var holds = await Task.WhenAll(QueueAsync(patient, $"visits/{id}/hold"), QueueAsync(patient, $"visits/{id}/hold"));
+                Assert.Equal(holds[0], holds[1]);
+                Assert.Empty(await LedgerAsync(id));
+                await DrainOneAsync();
+                Assert.Equal("Succeeded", (await OperationAsync(holds[0])).Status);
                 using var dashboard = await clinician.GetAsync("/api/clinician/visits");
                 var offer = (await Json(dashboard)).GetProperty("offers").EnumerateArray()
                     .Single(row => row.GetProperty("id").GetGuid() == id);
@@ -149,6 +214,28 @@ public sealed partial class CountyDirectoryTests
             Task<Dictionary<string, long>> LedgerAsync(Guid id) =>
                 db.Set<PaymentLedgerEntry>().Where(row => row.VisitId == id)
                     .ToDictionaryAsync(row => row.Kind, row => row.AmountMinor);
+
+            async Task<Guid> QueueAsync(HttpClient client, string path)
+            {
+                using var response = await Mutate(client, path);
+                Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+                return (await Json(response)).GetProperty("id").GetGuid();
+            }
+
+            Task<PaymentOperation> OperationAsync(Guid id) =>
+                db.Set<PaymentOperation>().AsNoTracking().SingleAsync(row => row.Id == id);
+
+            async Task DrainOneAsync()
+            {
+                await using var workerScope = factory.Services.CreateAsyncScope();
+                await workerScope.ServiceProvider.GetRequiredService<PaymentProcessor>().RunOneAsync(null, CancellationToken.None);
+            }
+
+            static async Task WaitAsync(Func<Task<bool>> check)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+                while (!await check()) await Task.Delay(200, timeout.Token);
+            }
 
             static string Release(Guid id) => $"staff/payments/{id}/release";
             static string Refund(Guid id) => $"staff/payments/{id}/refund";

@@ -13,5 +13,6 @@
     <PackageReference Include="xunit" Version="2.9.0" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" PrivateAssets="all" />
     <ProjectReference Include="../../src/MDaktari.Api/MDaktari.Api.csproj" />
+    <ProjectReference Include="../../src/MDaktari.Worker/MDaktari.Worker.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

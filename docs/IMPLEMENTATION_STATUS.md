@@ -2,9 +2,9 @@
 
 ## Phase 1
 
-The Development branch started with one commit and a README. The initial solution has an ASP.NET Core API, a worker project and a React TypeScript frontend. The API exposes a process health endpoint. The worker is a scaffold. The React landing page introduces home visits and links to the SQL-backed county directory. County names and codes follow the First Schedule of the [Constitution of Kenya](https://kenyalaw.org/akn/ke/act/2010/constitution). Local visual tokens are provisional.
+The Development branch started with one commit and a README. The initial solution has an ASP.NET Core API, a worker project and a React TypeScript frontend. The API exposes a process health endpoint. At that checkpoint the worker was a scaffold. The React landing page introduces home visits and links to the SQL-backed county directory. County names and codes follow the First Schedule of the [Constitution of Kenya](https://kenyalaw.org/akn/ke/act/2010/constitution). Local visual tokens are provisional.
 
-The remaining domain models and migrations, durable worker jobs and the remaining booking operations are outstanding. Accounts and reviewer authorization are covered in the Phase 2 checkpoint.
+At the Phase 1 checkpoint, additional domain models, migrations, worker jobs and booking operations were still open. Accounts and reviewer authorization are covered in the Phase 2 checkpoint.
 
 ## Later marketplace phases
 
@@ -22,7 +22,7 @@ Road-distance matching, advanced visit operations, messaging and assisted bookin
 - `dotnet build mDaktari.slnx --no-restore` passed with zero warnings and errors.
 - `npm.cmd --prefix frontend run build` passed.
 - `dotnet ef database update --project src/MDaktari.Api` with the local SQL Server connection created MDaktariLocal and applied InitialCoverage.
-- HTTP smoke checks returned Healthy and 47 SQL-backed counties. The worker process started during the county endpoint check. Durable processing is outstanding.
+- HTTP smoke checks returned Healthy and 47 SQL-backed counties. The worker process started during the county endpoint check.
 ## Local Phase 1 checkpoint
 
 - `dotnet build mDaktari.slnx` passed with zero warnings and errors.
@@ -89,3 +89,12 @@ Road-distance matching, advanced visit operations, messaging and assisted bookin
 - `dotnet build mDaktari.slnx --no-restore` passed with zero warnings and errors. Frontend production build and ESLint passed. All six SQL Server integration tests passed on freshly migrated disposable databases. Payment coverage includes the split, a one-confirmation block, an open-dispute block after both confirmations, full refunds with zero net commission, concurrent and repeated operations with one effect, staff MFA, and an existing quote surviving a commission setting change. `BookingPayments` also applied to MDaktariLocal. A follow-up SQL query found zero disposable integration databases remaining.
 - Chrome verified the live local UI through account and MFA setup, clinician approval, a KES 2,500 nurse quote, the simulated hold, a KES 2,125 payout preview before acceptance, no release after one confirmation, and settlement after both confirmations. Booking `f865d410-32c8-4ade-8c51-2dc8b6f9ab3d` remains available in the local staff payment review. The frontend and API were left running on ports 5173 and 5080.
 - Partner sandbox gates remain open for M-PESA, Airtel Money and cards. For each enabled rail, obtain the partner agreement for booking-level custody and split release, sandbox credentials and webhook verification keys, and evidence for verified holds, signed callback delivery and replay, ambiguous-result transaction queries, settlement, and full refunds to the original payer. A real adapter will need separate reconciliation across application and provider transactions.
+
+## Durable simulated payment worker
+
+- The previous simulator was checkpointed locally as `b89ea27`. Hold, release and refund now return HTTP 202 on enqueue. The worker uses a SQL lease and a stable operation ID as the provider idempotency key. Provider receipt commit and application finalization are separate transactions. The existing visit lock serializes release eligibility checks with disputes, and the ledger and active-operation constraints protect against concurrent effects.
+- `dotnet test mDaktari.slnx --logger 'console;verbosity=minimal'` passed all seven tests against local SQL Server. The restart test waited for the worker's receipt-committed marker and observed a persisted release receipt with the payment still held and only the hold in the ledger. It killed the worker, opened a dispute after dispatch, and started two competing workers. The original operation succeeded on attempt two. The final ledger recorded one KES 2,125 clinician payout and one KES 375 commission entry for the KES 2,500 quote, with one release receipt. Duplicate receipt reconciliation added no entries, including when two callbacks finalized a refund while its worker was still processing. A full refund reversed both split entries and left zero net commission.
+- The same test verified a release waiting in SQL before dispatch, an expired lease reclaimed while the old worker was still paused, and a dispute opened before dispatch keeping the payment held without a provider release receipt. The migration test applied `BookingPayments`, seeded an already-settled visit, and applied `DurablePaymentOperations` without altering the historic quote, receipts or ledger. Fresh disposable databases also applied the full migration chain.
+- `dotnet build mDaktari.slnx`, `npm.cmd --prefix frontend run build`, and `npm.cmd --prefix frontend run lint` passed. .NET restore reported NU1902 warnings for the worker's transitive Identity 10.0.12 packages. The simulator still uses the local SQL provider store, and the MFA reconciliation action reads that store. This exercise used no real webhook, partner sandbox, or live payment calls.
+- Reproduce the process-kill proof with `dotnet test mDaktari.slnx --filter FullyQualifiedName~Durable_payment_recovers_after_worker_termination_and_records_each_effect_once` after setting the local SQL Server connection from the README.
+- The durable migration also applied to MDaktariLocal and preserved the earlier settled browser demo. The API health check returned Healthy, the React staff route returned HTTP 200, and the Development worker startup log confirmed payment polling. A follow-up SQL query found zero disposable integration databases remaining.

@@ -458,6 +458,102 @@ namespace MDaktari.Api.Coverage.Migrations
                     b.ToTable("PaymentLedgerEntry");
                 });
 
+            modelBuilder.Entity("MDaktari.Api.Visits.PaymentOperation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("ActorId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<long>("AmountMinor")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(250)
+                        .HasColumnType("nvarchar(250)");
+
+                    b.Property<DateTimeOffset?>("DispatchedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)");
+
+                    b.Property<DateTimeOffset?>("LeaseExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("NextAttemptAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<Guid>("VisitId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("VisitId")
+                        .IsUnique()
+                        .HasFilter("[Active] = 1");
+
+                    b.HasIndex("Status", "NextAttemptAt");
+
+                    b.ToTable("PaymentOperation");
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.ProviderPaymentReceipt", b =>
+                {
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("AmountMinor")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("VisitId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("OperationId");
+
+                    b.ToTable("ProviderPaymentReceipt");
+                });
+
             modelBuilder.Entity("MDaktari.Api.Visits.SimulatedReceipt", b =>
                 {
                     b.Property<Guid>("VisitId")
@@ -670,6 +766,9 @@ namespace MDaktari.Api.Coverage.Migrations
             modelBuilder.Entity("MDaktari.Api.Visits.VisitPayment", b =>
                 {
                     b.Property<Guid>("VisitId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("PendingOperationId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("State")
@@ -1013,6 +1112,15 @@ namespace MDaktari.Api.Coverage.Migrations
                 });
 
             modelBuilder.Entity("MDaktari.Api.Visits.PaymentLedgerEntry", b =>
+                {
+                    b.HasOne("MDaktari.Api.Visits.VisitPayment", null)
+                        .WithMany()
+                        .HasForeignKey("VisitId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.PaymentOperation", b =>
                 {
                     b.HasOne("MDaktari.Api.Visits.VisitPayment", null)
                         .WithMany()

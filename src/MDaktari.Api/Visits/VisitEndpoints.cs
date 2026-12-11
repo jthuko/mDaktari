@@ -241,7 +241,7 @@ public static partial class VisitEndpoints
 
     // All booking and availability writes acquire the same SQL transaction-owned lock.
     // Serializable reads keep credentials stable between the acceptance check and commit.
-    private static async Task<IDbContextTransaction> LockAsync(CoverageContext db, CancellationToken ct)
+    internal static async Task<IDbContextTransaction> LockAsync(CoverageContext db, CancellationToken ct)
     {
         var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try

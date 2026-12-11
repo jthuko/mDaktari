@@ -192,7 +192,8 @@ export function MyVisits() {
     {visits?.map(visit => <article className="review-card" key={visit.id}>
       <Details visit={visit} counties={counties} />
       {visit.payment && <PaymentSummary payment={visit.payment} />}
-      {visit.payment?.state === 'Quoted' && visit.status === 'Awaiting' &&
+      {visit.payment?.state === 'Quoted' && visit.payment.pendingOperationId && <p role="status">Simulated hold requested. Refresh visits to check its status.</p>}
+      {visit.payment?.state === 'Quoted' && !visit.payment.pendingOperationId && visit.status === 'Awaiting' &&
         <button className="button" onClick={() => refresh(visit.id, 'hold')} disabled={busy}>
           Place simulated hold for {money(visit.payment.quote.totalMinor, visit.payment.quote.currency)}
         </button>}
