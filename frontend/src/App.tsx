@@ -1,4 +1,4 @@
-﻿import { useEffect } from 'react'
+import { useEffect } from 'react'
 import './App.css'
 import AccountPage from './AccountPage'
 import { CountrySelection, KenyaCoverage } from './Coverage'
@@ -54,7 +54,7 @@ export default function App() {
   const path = window.location.pathname.replace(/\/$/, '')
   const coverage = path === '/coverage'
   const kenya = path === '/coverage/kenya'
-  const accountPage = ['/register', '/sign-in', '/account', '/clinician/application', '/staff/mfa', '/staff/reviews', '/staff/disputes', '/visits', '/visits/request', '/clinician/offers'].includes(path)
+  const accountPage = ['/register', '/sign-in', '/account', '/clinician/application', '/staff/mfa', '/staff/reviews', '/staff/disputes', '/staff/payments', '/visits', '/visits/request', '/clinician/offers'].includes(path)
 
   useEffect(() => {
     document.title = accountPage ? 'Accounts | mDaktari' : kenya ? 'Kenya coverage | mDaktari' : coverage ? 'Choose your country | mDaktari' : 'mDaktari | Healthcare that comes to your home'

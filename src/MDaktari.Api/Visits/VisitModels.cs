@@ -1,4 +1,4 @@
-﻿using MDaktari.Api.Coverage;
+using MDaktari.Api.Coverage;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -23,6 +23,7 @@ public sealed class Visit
     public string? AssignedClinicianId { get; set; }
     public DateTimeOffset? PatientConfirmedAt { get; set; }
     public DateTimeOffset? ClinicianConfirmedAt { get; set; }
+    public VisitPayment? Payment { get; set; }
     public List<VisitDispute> Disputes { get; set; } = [];
 }
 
@@ -46,6 +47,7 @@ public static class VisitModels
     public static void Configure(ModelBuilder modelBuilder)
     {
         VisitReviewModels.Configure(modelBuilder);
+        VisitPayment.Configure(modelBuilder);
         var visits = modelBuilder.Entity<Visit>();
         visits.HasIndex(row => new { row.PatientId, row.RequestKey }).IsUnique();
         visits.HasIndex(row => new { row.AssignedClinicianId, row.StartsAt }).IsUnique()

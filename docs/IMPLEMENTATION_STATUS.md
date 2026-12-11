@@ -1,4 +1,4 @@
-﻿# Implementation status
+# Implementation status
 
 ## Phase 1
 
@@ -8,7 +8,7 @@ The remaining domain models and migrations, durable worker jobs and the remainin
 
 ## Later marketplace phases
 
-Road-distance matching, advanced visit operations, messaging and assisted booking, escrow simulation, offline support and operational readiness are outstanding. No partner sandbox or national launch readiness has been verified.
+Road-distance matching, advanced visit operations, messaging and assisted booking, offline support and operational readiness are outstanding. No partner sandbox or national launch readiness has been verified.
 
 ## External evidence required for live use
 
@@ -78,4 +78,14 @@ Road-distance matching, advanced visit operations, messaging and assisted bookin
 - Snapshot the agreed total visit price, mDaktari commission, clinician payout, ISO currency, and processing-fee responsibility for each booking. Use exact minor-unit amounts. Keep the agreed snapshot when rates change, and use separate ledger entries for any adjustments. A full refund must leave zero net mDaktari commission.
 - Select an authorized partner and confirm booking-level custody, explicit release to both recipients, signed callbacks, transaction queries, and refunds to the original payer for each enabled method. Verify the partner's sandbox supports those operations before implementing its escrow adapter. KEPAS Pay documents M-PESA escrow and a fee wallet, but its public API playground points to live rails and does not establish a sandbox for mDaktari.
 - Release eligibility requires a verified hold for the booking and exact amount and currency, separate patient-side and clinician confirmations, and no open dispute. Verify these rules with sandbox funds, including a dispute raised around release, successful settlement, a full refund with zero net commission, and duplicate callbacks that produce one ledger effect.
-- This checkout has no selected partner or documented sandbox configuration. Partner sandbox verification and escrow implementation are pending.
+- This checkout has no selected partner or documented sandbox configuration. A live escrow adapter and partner sandbox verification remain pending.
+
+## Simulated booking payments
+
+- Saved the verified booking baseline as local commit `697b114` on Development. The payment iteration remains in the local working tree for review.
+- Development can opt into a server-calculated KES quote and simulated holds, split settlement and full refunds. Booking and payment states are separate. The server snapshots total, commission, clinician payout, currency and fee allocation. Provisional prices and the half-up commission rounding rule are documented in the README.
+- The patient sees the total before agreeing and can place the hold from My visits. The clinician sees the stored payout before accepting. Staff with MFA review payment state and explicitly release or refund funds. Release eligibility is rechecked under the SQL booking lock shared with visit confirmations and disputes.
+- The simulator returns an in-process receipt for the booking reference, amount and currency. The receipt, payment state and ledger entries commit together. Duplicate and concurrent requests reconcile the stored receipt and record each effect once. A settled full refund adds reversal entries for the original payout and commission. The simulator uses zero processing fees.
+- `dotnet build mDaktari.slnx --no-restore` passed with zero warnings and errors. Frontend production build and ESLint passed. All six SQL Server integration tests passed on freshly migrated disposable databases. Payment coverage includes the split, a one-confirmation block, an open-dispute block after both confirmations, full refunds with zero net commission, concurrent and repeated operations with one effect, staff MFA, and an existing quote surviving a commission setting change. `BookingPayments` also applied to MDaktariLocal. A follow-up SQL query found zero disposable integration databases remaining.
+- Chrome verified the live local UI through account and MFA setup, clinician approval, a KES 2,500 nurse quote, the simulated hold, a KES 2,125 payout preview before acceptance, no release after one confirmation, and settlement after both confirmations. Booking `f865d410-32c8-4ade-8c51-2dc8b6f9ab3d` remains available in the local staff payment review. The frontend and API were left running on ports 5173 and 5080.
+- Partner sandbox gates remain open for M-PESA, Airtel Money and cards. For each enabled rail, obtain the partner agreement for booking-level custody and split release, sandbox credentials and webhook verification keys, and evidence for verified holds, signed callback delivery and replay, ambiguous-result transaction queries, settlement, and full refunds to the original payer. A real adapter will need separate reconciliation across application and provider transactions.

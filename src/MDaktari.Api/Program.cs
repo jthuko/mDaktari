@@ -1,4 +1,4 @@
-﻿using MDaktari.Api.Accounts;
+using MDaktari.Api.Accounts;
 using MDaktari.Api.Clinicians;
 using MDaktari.Api.Visits;
 using MDaktari.Api.Coverage;
@@ -8,6 +8,8 @@ using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHealthChecks();
+if (builder.Environment.IsDevelopment())
+    builder.Services.AddScoped<IVisitPaymentProvider, VisitPaymentSimulator>();
 builder.Services.AddDbContext<CoverageContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("MDaktari")));
 builder.Services.AddIdentity<IdentityUser, IdentityRole>(options =>

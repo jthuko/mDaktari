@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.Security.Claims;
 using MDaktari.Api.Accounts;
 using MDaktari.Api.Coverage;
@@ -49,6 +49,7 @@ public static partial class VisitEndpoints
             return Results.Ok(await Candidates(db, input.CountyCode, input.Profession!, schedule.Value.Utc).ToListAsync(ct));
         });
         patient.MapPost("", CreateAsync);
+        MapPayments(app, patient);
         patient.MapPost("/{id:guid}/cancel", CancelAsync);
         MapParticipantReview(patient, Roles.Patient);
 
@@ -64,7 +65,8 @@ public static partial class VisitEndpoints
             RespondAsync(id, false, user, db, ct));
     }
 
-    private static async Task<IResult> CreateAsync(CreateVisit input, ClaimsPrincipal user, CoverageContext db, CancellationToken ct)
+    private static async Task<IResult> CreateAsync(CreateVisit input, ClaimsPrincipal user, CoverageContext db,
+        IWebHostEnvironment environment, IConfiguration configuration, CancellationToken ct)
     {
         var owner = UserId(user);
         if (input.RequestKey == Guid.Empty) return Results.BadRequest(new { error = "A request key is required." });
@@ -79,6 +81,10 @@ public static partial class VisitEndpoints
             (input.Mode == "Choose" && !Valid(input.ClinicianId, 450)))
             return Results.BadRequest(new { error = "Enter a valid visit location, future appointment, clinician choice and any required caregiver details." });
 
+        var quote = CurrentQuote(environment, configuration, input.Profession!);
+        if (quote is not null && (input.QuotedTotalMinor != quote.TotalMinor || input.QuotedCurrency != quote.Currency))
+            return StateConflict("The visit price changed. Review the current quote before requesting again.");
+
         var preferred = input.Mode == "Choose" ? input.ClinicianId : null;
         var options = Candidates(db, input.CountyCode, input.Profession!, schedule.Value.Utc);
         var found = await options.AnyAsync(candidate => preferred == null || candidate.Id == preferred, ct);
@@ -89,7 +95,8 @@ public static partial class VisitEndpoints
             Town = input.Town!.Trim(), Address = input.Address!.Trim(), ForSomeoneElse = input.ForSomeoneElse,
             RecipientName = input.ForSomeoneElse ? input.RecipientName!.Trim() : null,
             PreferredClinicianId = preferred is not null && found ? preferred : null,
-            Status = found ? Awaiting : NoMatch
+            Status = found ? Awaiting : NoMatch,
+            Payment = found && quote is not null ? new VisitPayment { Quote = quote } : null
         };
         db.Visits.Add(row);
         AddEvent(db, row, owner, Roles.Patient, row.Status == NoMatch ? NoMatch : "Requested", DateTimeOffset.UtcNow);
@@ -152,6 +159,7 @@ public static partial class VisitEndpoints
         var slots = await db.Availability.AsNoTracking().Where(row => row.ClinicianId == clinicianId && row.StartsAt > now)
             .OrderBy(row => row.StartsAt).Select(row => new { row.Id, row.CountyCode, row.StartsAt, row.TimeZoneId }).ToListAsync(ct);
         var potential = await db.Visits.AsNoTracking().Where(row => row.Status == Awaiting && row.StartsAt > now &&
+            (row.Payment == null || row.Payment.State == "Held") &&
             (row.PreferredClinicianId == null || row.PreferredClinicianId == clinicianId) &&
             !db.VisitDeclines.Any(decline => decline.VisitId == row.Id && decline.ClinicianId == clinicianId) &&
             db.Availability.Any(slot => slot.ClinicianId == clinicianId && slot.StartsAt == row.StartsAt && slot.CountyCode == row.CountyCode))
@@ -159,7 +167,8 @@ public static partial class VisitEndpoints
         var offers = new List<object>();
         foreach (var visit in potential)
             if (approved && await IsEligible(db, visit, clinicianId, ct))
-                offers.Add(new { visit.Id, visit.CountyCode, visit.Profession, visit.StartsAt, visit.TimeZoneId });
+                offers.Add(new { visit.Id, visit.CountyCode, visit.Profession, visit.StartsAt, visit.TimeZoneId,
+                    expectedPayoutMinor = visit.Payment?.Quote.ClinicianMinor, currency = visit.Payment?.Quote.Currency });
         var assigned = await db.Visits.AsNoTracking().Include(row => row.Disputes).Where(row => row.AssignedClinicianId == clinicianId &&
             (row.Status == Confirmed || row.Status == Cancelled || row.Status == Completed || row.Status == Disputed)).OrderBy(row => row.StartsAt).ToListAsync(ct);
         return Results.Ok(new
@@ -186,6 +195,8 @@ public static partial class VisitEndpoints
 
         if (accept)
         {
+            if (visit.Payment is not null && visit.Payment.State != "Held")
+                return StateConflict("The simulated hold must be verified before accepting.");
             visit.AssignedClinicianId = clinicianId;
             visit.Status = Confirmed;
             AddEvent(db, visit, clinicianId, Roles.Clinician, Confirmed, DateTimeOffset.UtcNow);
@@ -273,6 +284,7 @@ public static partial class VisitEndpoints
         row.PatientConfirmedAt, row.ClinicianConfirmedAt,
         completionEligibleAt = row.StartsAt,
         review = ReviewSummary(row),
+        payment = row.Payment,
         status = row.Status == Awaiting && row.StartsAt <= DateTimeOffset.UtcNow ? NoMatch : row.Status
     };
 
@@ -291,5 +303,5 @@ public static partial class VisitEndpoints
     public sealed record AvailabilityInput(string? CountryCode, int CountyCode, string? LocalStart);
     public sealed record CreateVisit(Guid RequestKey, string? CountryCode, int CountyCode, string? Profession,
         string? LocalStart, string? Town, string? Address, bool ForSomeoneElse, bool AuthorizedCaregiver,
-        string? RecipientName, string? Mode, string? ClinicianId);
+        string? RecipientName, string? Mode, string? ClinicianId, long? QuotedTotalMinor = null, string? QuotedCurrency = null);
 }

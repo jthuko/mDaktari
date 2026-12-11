@@ -433,6 +433,61 @@ namespace MDaktari.Api.Coverage.Migrations
                     b.ToTable("Availability");
                 });
 
+            modelBuilder.Entity("MDaktari.Api.Visits.PaymentLedgerEntry", b =>
+                {
+                    b.Property<Guid>("VisitId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Kind")
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<long>("AmountMinor")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("VisitId", "Kind");
+
+                    b.ToTable("PaymentLedgerEntry");
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.SimulatedReceipt", b =>
+                {
+                    b.Property<Guid>("VisitId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Operation")
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)");
+
+                    b.Property<string>("ActorId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<long>("AmountMinor")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<DateTimeOffset>("ReceivedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("VisitId", "Operation");
+
+                    b.ToTable("SimulatedReceipt");
+                });
+
             modelBuilder.Entity("MDaktari.Api.Visits.Visit", b =>
                 {
                     b.Property<Guid>("Id")
@@ -610,6 +665,21 @@ namespace MDaktari.Api.Coverage.Migrations
                     b.HasIndex("VisitId");
 
                     b.ToTable("VisitEvents");
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.VisitPayment", b =>
+                {
+                    b.Property<Guid>("VisitId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.HasKey("VisitId");
+
+                    b.ToTable("VisitPayment");
                 });
 
             modelBuilder.Entity("MDaktari.Api.Visits.VisitReport", b =>
@@ -942,6 +1012,24 @@ namespace MDaktari.Api.Coverage.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("MDaktari.Api.Visits.PaymentLedgerEntry", b =>
+                {
+                    b.HasOne("MDaktari.Api.Visits.VisitPayment", null)
+                        .WithMany()
+                        .HasForeignKey("VisitId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.SimulatedReceipt", b =>
+                {
+                    b.HasOne("MDaktari.Api.Visits.VisitPayment", null)
+                        .WithMany()
+                        .HasForeignKey("VisitId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("MDaktari.Api.Visits.Visit", b =>
                 {
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityUser", null)
@@ -1010,6 +1098,53 @@ namespace MDaktari.Api.Coverage.Migrations
                         .WithMany()
                         .HasForeignKey("VisitId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.VisitPayment", b =>
+                {
+                    b.HasOne("MDaktari.Api.Visits.Visit", null)
+                        .WithOne("Payment")
+                        .HasForeignKey("MDaktari.Api.Visits.VisitPayment", "VisitId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.OwnsOne("MDaktari.Api.Visits.VisitQuote", "Quote", b1 =>
+                        {
+                            b1.Property<Guid>("VisitPaymentVisitId")
+                                .HasColumnType("uniqueidentifier");
+
+                            b1.Property<long>("ClinicianMinor")
+                                .HasColumnType("bigint");
+
+                            b1.Property<long>("CommissionMinor")
+                                .HasColumnType("bigint");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("nvarchar(3)");
+
+                            b1.Property<long>("ProcessingFeeMinor")
+                                .HasColumnType("bigint");
+
+                            b1.Property<string>("ProcessingFeePayer")
+                                .IsRequired()
+                                .HasMaxLength(16)
+                                .HasColumnType("nvarchar(16)");
+
+                            b1.Property<long>("TotalMinor")
+                                .HasColumnType("bigint");
+
+                            b1.HasKey("VisitPaymentVisitId");
+
+                            b1.ToTable("VisitPayment");
+
+                            b1.WithOwner()
+                                .HasForeignKey("VisitPaymentVisitId");
+                        });
+
+                    b.Navigation("Quote")
                         .IsRequired();
                 });
 
@@ -1087,6 +1222,8 @@ namespace MDaktari.Api.Coverage.Migrations
             modelBuilder.Entity("MDaktari.Api.Visits.Visit", b =>
                 {
                     b.Navigation("Disputes");
+
+                    b.Navigation("Payment");
                 });
 
             modelBuilder.Entity("MDaktari.Api.Visits.VisitDispute", b =>

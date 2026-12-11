@@ -1,6 +1,6 @@
-﻿# mDaktari
+# mDaktari
 
-mDaktari is a Kenyan marketplace for scheduled home visits. The repository currently contains the initial application projects.
+mDaktari is a Kenyan marketplace for scheduled home visits. The local application supports web booking, visit completion, staff review, and optional simulated payments.
 
 ## Local setup
 
@@ -79,6 +79,27 @@ The solution test command above also exercises patient and clinician role bounda
 - [Sign up](http://localhost:5173/register), choose Kenya and a county, and then sign in. Use [Account](http://localhost:5173/account) to update your display name and default location. Existing accounts keep their credentials and can add their location.
 - Clinicians submit an application. After staff approval, use [Clinician offers](http://localhost:5173/clinician/offers) to publish a one-hour opening for a service county. Service counties are independent of the clinician account location.
 - Patients use [Request a home visit](http://localhost:5173/visits/request). Enter the same Kenya-local appointment start as the clinician opening, choose a profession, and request a match or select one of the eligible clinicians. [My visits](http://localhost:5173/visits) shows the result. Use Refresh visits after the clinician accepts or declines.
-- This local iteration matches on approved profession, service county, and active openings. It does not collect map pins or calculate distance. Payments, messaging and phone bookings remain planned. Use synthetic addresses and recipients for local review.
+- This local iteration matches on approved profession, service county, and active openings. It does not collect map pins or calculate distance. Messaging and phone bookings remain planned. Use synthetic addresses and recipients for local review.
 
 Run `dotnet test mDaktari.slnx` with the SQL Server connection configured above. The suite migrates fresh disposable databases, checks upgrade behavior from the previous schema, and exercises role boundaries, record privacy, assignment retries and overlapping acceptance.
+
+## Local simulated payments
+
+Apply the migrations and start the frontend as described above. Enable the simulator in the **API** terminal before starting or restarting it.
+
+```powershell
+$env:ASPNETCORE_ENVIRONMENT = 'Development'
+$env:SimulatedPayments__Enabled = 'true'
+dotnet run --project src/MDaktari.Api --no-launch-profile --urls http://localhost:5080
+```
+
+The simulator is off by default and runs only in Development. Production has no payment pricing or provider. The provisional development prices are KES 5,000 for a doctor, KES 2,500 for a nurse, and KES 3,500 for a physiotherapist. The server calculates the 15% commission in integer KES minor units, rounding to the nearest minor unit with ties rounded up. The clinician receives the rest. The quote records mDaktari as the processing-fee payer and the simulator charges zero processing fees. Configuration changes apply to new quotes. Booked amounts remain fixed.
+
+1. Sign in with separate synthetic patient, approved clinician, and MFA staff accounts. In [Clinician offers](http://localhost:5173/clinician/offers), publish a future opening in East Africa Time.
+2. In [Request a home visit](http://localhost:5173/visits/request), select the same profession, county and appointment time. Continue to see the total and choose **Agree to total and request visit**. In [My visits](http://localhost:5173/visits) choose **Place simulated hold**. The status updates to **Funds held**.
+3. Refresh Clinician offers. The clinician sees their **Expected payout** before choosing **Accept offer**.
+4. At or after the scheduled time, refresh both views and confirm the visit from each account. Use a nearby future minute for a quick demo.
+5. In [Simulated payment review](http://localhost:5173/staff/payments), staff can see the hold status and split amounts. Choose **Release simulated funds** after both confirmations and when any dispute has been resolved. Refresh My visits to see **Settled**.
+6. To exercise blocked release, check the staff page after just one confirmation or report a problem before releasing. The hold stays in place. Staff can choose **Issue full simulated refund** on a held or settled payment, and the ledger retains any original split with separate reversals when applicable.
+
+Receipts, booking payment state, and ledger effects commit in the same SQL transaction. Retry an interrupted simulator action using the same booking. The API reconciles the stored operation receipt before dispatching. A real partner still requires sandbox credentials, a verified custody and release contract, signed callbacks, transaction queries, and evidence of settlement and full refunds on each enabled payment rail. See the [implementation status](docs/IMPLEMENTATION_STATUS.md).

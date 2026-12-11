@@ -1,12 +1,15 @@
-﻿import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { api, inputData, useAction } from './account-api'
 import { localTime } from './visit-time'
+import { PaymentSummary, type Quote, type VisitPayment } from './SimulatedPayments'
+import { money } from './payment-money'
 import { CompletionActions, type VisitCompletion } from './VisitCompletion'
 import LocationFields, { type County, type ProfileResponse, type ServiceArea } from './LocationFields'
 
 type Candidate = { id: string; name: string }
 type Slot = { id: string; countyCode: number; startsAt: string; timeZoneId: string }
-type Visit = Slot & VisitCompletion & { profession: string; town?: string; address?: string; recipientName?: string }
+type Visit = Slot & VisitCompletion & { profession: string; town?: string; address?: string; recipientName?: string;
+  payment?: VisitPayment | null; expectedPayoutMinor?: number | null; currency?: string | null }
 type Dashboard = { approved: boolean; slots: Slot[]; offers: Visit[]; assigned: Visit[] }
 
 const labels: Record<string, string> = {
@@ -84,7 +87,8 @@ export function RequestVisit() {
   const [caregiver, setCaregiver] = useState(false)
   const [candidates, setCandidates] = useState<Candidate[]>()
   const [key] = useState(() => crypto.randomUUID())
-  const reset = () => setCandidates(undefined)
+  const [quote, setQuote] = useState<Quote>()
+  const reset = () => { setCandidates(undefined); setQuote(undefined) }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     const data = inputData(event)
@@ -95,11 +99,21 @@ export function RequestVisit() {
         setCandidates(await api<Candidate[]>('visits/options', 'POST', search))
         return
       }
-      await api('visits', 'POST', {
-        ...search, requestKey: key, mode, town: data.town, address: data.address,
-        forSomeoneElse: caregiver, recipientName: data.recipientName,
-        authorizedCaregiver: data.authority === 'on', clinicianId: data.clinicianId,
-      })
+      if (!quote) {
+        const result = await api<{ quote: Quote | null }>('visits/quote?profession=' + encodeURIComponent(String(search.profession)))
+        if (result.quote) { setQuote(result.quote); return }
+      }
+      try {
+        await api('visits', 'POST', {
+          ...search, requestKey: key, mode, town: data.town, address: data.address,
+          forSomeoneElse: caregiver, recipientName: data.recipientName,
+          authorizedCaregiver: data.authority === 'on', clinicianId: data.clinicianId,
+          quotedTotalMinor: quote?.totalMinor, quotedCurrency: quote?.currency,
+        })
+      } catch (failure) {
+        setQuote(undefined)
+        throw failure
+      }
       location.assign('/visits')
     })
   }
@@ -137,7 +151,11 @@ export function RequestVisit() {
           <option value="" disabled>Choose a clinician</option>
           {candidates.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
         </select></label> : <p role="status">No match. Choose another time or county.</p>)}
-      {(mode === 'Automatic' || Boolean(candidates?.length)) && <button className="button" disabled={busy}>Send visit request</button>}
+      {quote && <p role="status"><strong>Simulated payment</strong> · Total {money(quote.totalMinor, quote.currency)}.
+        {' '}You can place the simulated hold from My visits.</p>}
+      {(mode === 'Automatic' || Boolean(candidates?.length)) && <button className="button" disabled={busy}>
+        {quote ? 'Agree to total and request visit' : 'Continue with visit request'}
+      </button>}
     </form>}
     {error && <p role="alert">{error}</p>}
     <a href="/visits">My visits</a>
@@ -158,9 +176,9 @@ export function MyVisits() {
   const { data: visits, setData, error: loadError } = useResource<Visit[]>('visits')
   const { data: counties } = useResource<County[]>('coverage/counties')
   const { error, busy, run } = useAction()
-  function refresh(cancelId?: string) {
+  function refresh(visitId?: string, action?: 'hold' | 'cancel') {
     void run(async () => {
-      if (cancelId) await api('visits/' + cancelId + '/cancel', 'POST')
+      if (visitId && action) await api('visits/' + visitId + '/' + action, 'POST')
       setData(await api<Visit[]>('visits'))
     })
   }
@@ -173,9 +191,14 @@ export function MyVisits() {
     {visits?.length === 0 && <p>You have no visits yet.</p>}
     {visits?.map(visit => <article className="review-card" key={visit.id}>
       <Details visit={visit} counties={counties} />
+      {visit.payment && <PaymentSummary payment={visit.payment} />}
+      {visit.payment?.state === 'Quoted' && visit.status === 'Awaiting' &&
+        <button className="button" onClick={() => refresh(visit.id, 'hold')} disabled={busy}>
+          Place simulated hold for {money(visit.payment.quote.totalMinor, visit.payment.quote.currency)}
+        </button>}
       <CompletionActions visit={visit} side="patient" refresh={async () => setData(await api<Visit[]>('visits'))} />
       {visit.status && ['Awaiting', 'Confirmed'].includes(visit.status) && new Date(visit.startsAt).getTime() > Date.now() &&
-        <button className="text-button" onClick={() => refresh(visit.id)} disabled={busy}>Cancel visit</button>}
+        <button className="text-button" onClick={() => refresh(visit.id, 'cancel')} disabled={busy}>Cancel visit</button>}
     </article>)}
   </>
 }
@@ -222,6 +245,7 @@ export function ClinicianOffers() {
       {dashboard.offers.length === 0 && <p>No offers right now.</p>}
       {dashboard.offers.map(visit => <article className="review-card" key={visit.id}>
         <Details visit={visit} counties={counties} />
+        {visit.expectedPayoutMinor != null && visit.currency && <p><strong>Simulated payment</strong> · Expected payout {money(visit.expectedPayoutMinor, visit.currency)}</p>}
         <div className="hero-actions">
           <button className="button" disabled={busy} onClick={() => refresh(() => api(path + '/' + visit.id + '/accept', 'POST'))}>Accept offer</button>
           <button className="text-button" disabled={busy} onClick={() => refresh(() => api(path + '/' + visit.id + '/decline', 'POST'))}>Decline offer</button>
@@ -231,6 +255,7 @@ export function ClinicianOffers() {
       {dashboard.assigned.length === 0 && <p>No assigned visits yet.</p>}
       {dashboard.assigned.map(visit => <article className="review-card" key={visit.id}>
         <Details visit={visit} counties={counties} />
+        {visit.payment && <p><strong>Simulated payment</strong> · Clinician payout {money(visit.payment.quote.clinicianMinor, visit.payment.quote.currency)}</p>}
         <CompletionActions visit={visit} side="clinician" refresh={async () => setData(await api<Dashboard>(path))} />
       </article>)}
     </>}

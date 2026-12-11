@@ -1,8 +1,9 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { api, useAction, inputData } from './account-api'
 import LocationFields, { type ProfileResponse } from './LocationFields'
 import DisputeQueue from './DisputeQueue'
+import StaffPayments from './SimulatedPayments'
 import { ProfileForm, RequestVisit, MyVisits, ClinicianOffers } from './VisitPage'
 
 type Session = { signedIn: boolean; role: string | null; mfa: boolean }
@@ -223,10 +224,12 @@ export default function AccountPage({ path }: { path: string }) {
   else if (!session.signedIn) content = <p><a href="/sign-in">Sign in</a> to continue.</p>
   else if (path === '/clinician/application' && session.role === 'Clinician') content = <ClinicianForm />
   else if (path === '/staff/mfa' && session.role === 'Staff' && !session.mfa) content = <Enrollment />
+  else if (path === '/staff/payments' && session.role === 'Staff') content = session.mfa
+    ? <StaffPayments /> : <p><a href="/staff/mfa">Set up staff MFA</a> to access payment review.</p>
   else if (path === '/staff/disputes' && session.role === 'Staff') content = session.mfa
     ? <DisputeQueue /> : <p><a href="/staff/mfa">Set up staff MFA</a> to access the dispute queue.</p>
   else if (path === '/staff/reviews' && session.role === 'Staff') content = session.mfa
-    ? <><p><a href="/staff/disputes">Visit dispute queue</a></p><ReviewQueue /></> : <p><a href="/staff/mfa">Set up staff MFA</a> to access the review queue.</p>
+    ? <><p><a href="/staff/disputes">Visit dispute queue</a> · <a href="/staff/payments">Simulated payment review</a></p><ReviewQueue /></> : <p><a href="/staff/mfa">Set up staff MFA</a> to access the review queue.</p>
   else if (path === '/visits/request' && session.role === 'Patient') content = <RequestVisit />
   else if (path === '/visits' && session.role === 'Patient') content = <MyVisits />
   else if (path === '/clinician/offers' && session.role === 'Clinician') content = <ClinicianOffers />
