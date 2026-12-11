@@ -7,7 +7,7 @@ internal sealed class PaymentWorkerProcess : IAsyncDisposable
     private readonly Process process;
     private readonly TaskCompletionSource paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public PaymentWorkerProcess(string connectionString, bool pauseAfterRelease)
+    public PaymentWorkerProcess(string connectionString, bool pauseAfterRelease, bool messaging = false)
     {
         var configuration = Directory.GetParent(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory))!.Name;
         var worker = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../src/MDaktari.Worker/bin",
@@ -23,6 +23,7 @@ internal sealed class PaymentWorkerProcess : IAsyncDisposable
         start.Environment["DOTNET_ENVIRONMENT"] = "Development";
         start.Environment["ConnectionStrings__MDaktari"] = connectionString;
         start.Environment["SimulatedPayments__Enabled"] = "true";
+        start.Environment["SimulatedMessaging__Enabled"] = messaging ? "true" : "false";
         start.Environment["SimulatedPayments__LeaseSeconds"] = pauseAfterRelease ? "5" : "60";
         start.Environment["SimulatedPayments__PauseAfterReleaseReceipt"] = pauseAfterRelease ? "true" : "false";
         process = new Process { StartInfo = start, EnableRaisingEvents = true };

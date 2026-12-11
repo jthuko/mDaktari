@@ -9,6 +9,7 @@ public sealed class Visit
     public Guid Id { get; set; }
     public Guid RequestKey { get; set; }
     public required string PatientId { get; set; }
+    public string SourceChannel { get; set; } = "Web";
     public required string CountryCode { get; set; }
     public int CountyCode { get; set; }
     public required string Profession { get; set; }
@@ -48,7 +49,9 @@ public static class VisitModels
     {
         VisitReviewModels.Configure(modelBuilder);
         VisitPayment.Configure(modelBuilder);
+        BookingConversation.Configure(modelBuilder);
         var visits = modelBuilder.Entity<Visit>();
+        visits.Property(row => row.SourceChannel).HasMaxLength(12).HasDefaultValue("Web");
         visits.HasIndex(row => new { row.PatientId, row.RequestKey }).IsUnique();
         visits.HasIndex(row => new { row.AssignedClinicianId, row.StartsAt }).IsUnique()
             .HasFilter("[AssignedClinicianId] IS NOT NULL AND [Status] <> 'Cancelled'");

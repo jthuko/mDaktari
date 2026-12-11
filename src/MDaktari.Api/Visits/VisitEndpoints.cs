@@ -68,22 +68,33 @@ public static partial class VisitEndpoints
     private static async Task<IResult> CreateAsync(CreateVisit input, ClaimsPrincipal user, CoverageContext db,
         IWebHostEnvironment environment, IConfiguration configuration, CancellationToken ct)
     {
-        var owner = UserId(user);
-        if (input.RequestKey == Guid.Empty) return Results.BadRequest(new { error = "A request key is required." });
         await using var transaction = await LockAsync(db, ct);
+        var (row, error) = await PrepareBookingAsync(input, UserId(user), "Web", db, environment, configuration, ct);
+        if (error is not null) return error;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Results.Ok(PrivateView(row!));
+    }
+
+    // The caller owns the booking lock and commits the visit together with its own request state.
+    private static async Task<(Visit? Visit, IResult? Error)> PrepareBookingAsync(CreateVisit input,
+        string owner, string source, CoverageContext db, IWebHostEnvironment environment,
+        IConfiguration configuration, CancellationToken ct)
+    {
+        if (input.RequestKey == Guid.Empty) return (null, Results.BadRequest(new { error = "A request key is required." }));
         var existing = await db.Visits.Include(row => row.Disputes).SingleOrDefaultAsync(row => row.PatientId == owner && row.RequestKey == input.RequestKey, ct);
-        if (existing is not null) return Results.Ok(PrivateView(existing));
+        if (existing is not null) return (existing, null);
         var schedule = await ResolveSearch(new Search(input.CountryCode, input.CountyCode, input.Profession, input.LocalStart), db, ct);
         if (schedule is null ||
             !Valid(input.Town, 120) || !Valid(input.Address, 350) ||
             (input.ForSomeoneElse && (!input.AuthorizedCaregiver || !Valid(input.RecipientName, 160))) ||
             input.Mode is not ("Automatic" or "Choose") ||
             (input.Mode == "Choose" && !Valid(input.ClinicianId, 450)))
-            return Results.BadRequest(new { error = "Enter a valid visit location, future appointment, clinician choice and any required caregiver details." });
+            return (null, Results.BadRequest(new { error = "Enter a valid visit location, future appointment, clinician choice and any required caregiver details." }));
 
         var quote = CurrentQuote(environment, configuration, input.Profession!);
         if (quote is not null && (input.QuotedTotalMinor != quote.TotalMinor || input.QuotedCurrency != quote.Currency))
-            return StateConflict("The visit price changed. Review the current quote before requesting again.");
+            return (null, StateConflict("The visit price changed. Review the current quote before requesting again."));
 
         var preferred = input.Mode == "Choose" ? input.ClinicianId : null;
         var options = Candidates(db, input.CountyCode, input.Profession!, schedule.Value.Utc);
@@ -95,14 +106,13 @@ public static partial class VisitEndpoints
             Town = input.Town!.Trim(), Address = input.Address!.Trim(), ForSomeoneElse = input.ForSomeoneElse,
             RecipientName = input.ForSomeoneElse ? input.RecipientName!.Trim() : null,
             PreferredClinicianId = preferred is not null && found ? preferred : null,
+            SourceChannel = source,
             Status = found ? Awaiting : NoMatch,
             Payment = found && quote is not null ? new VisitPayment { Quote = quote } : null
         };
         db.Visits.Add(row);
         AddEvent(db, row, owner, Roles.Patient, row.Status == NoMatch ? NoMatch : "Requested", DateTimeOffset.UtcNow);
-        await db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
-        return Results.Ok(PrivateView(row));
+        return (row, null);
     }
 
     private static async Task<IResult> CancelAsync(Guid id, ClaimsPrincipal user, CoverageContext db, CancellationToken ct)
@@ -279,7 +289,7 @@ public static partial class VisitEndpoints
 
     private static object PrivateView(Visit row) => new
     {
-        row.Id, row.CountryCode, row.CountyCode, row.Profession, row.Town, row.Address,
+        row.Id, row.CountryCode, row.CountyCode, row.Profession, row.Town, row.Address, row.SourceChannel,
         row.ForSomeoneElse, row.RecipientName, row.StartsAt, row.TimeZoneId,
         row.PatientConfirmedAt, row.ClinicianConfirmedAt,
         completionEligibleAt = row.StartsAt,

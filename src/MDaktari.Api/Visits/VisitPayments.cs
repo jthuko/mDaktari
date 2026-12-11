@@ -156,16 +156,24 @@ public static partial class VisitEndpoints
         if (!CanDispatch(visit, kind, now))
             return StateConflict("The visit or payment is not eligible for this action.");
 
-        var operation = new PaymentOperation
-        {
-            Id = Guid.NewGuid(), VisitId = id, Kind = kind, ActorId = actor,
-            AmountMinor = payment.Quote.TotalMinor, Currency = payment.Quote.Currency,
-            CreatedAt = now, NextAttemptAt = now
-        };
-        operations.Add(operation);
-        payment.PendingOperationId = operation.Id;
+        var operation = AddPaymentOperation(db, visit, kind, actor, now);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         return Results.Accepted(value: PaymentOperationView.From(operation));
+    }
+
+    private static PaymentOperation AddPaymentOperation(CoverageContext db, Visit visit, string kind,
+        string actor, DateTimeOffset now)
+    {
+        var payment = visit.Payment!;
+        var operation = new PaymentOperation
+        {
+            Id = Guid.NewGuid(), VisitId = visit.Id, Kind = kind, ActorId = actor,
+            AmountMinor = payment.Quote.TotalMinor, Currency = payment.Quote.Currency,
+            CreatedAt = now, NextAttemptAt = now
+        };
+        db.Set<PaymentOperation>().Add(operation);
+        payment.PendingOperationId = operation.Id;
+        return operation;
     }
 }

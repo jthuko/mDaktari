@@ -433,6 +433,104 @@ namespace MDaktari.Api.Coverage.Migrations
                     b.ToTable("Availability");
                 });
 
+            modelBuilder.Entity("MDaktari.Api.Visits.BookingConversation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Address")
+                        .HasMaxLength(350)
+                        .HasColumnType("nvarchar(350)");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)");
+
+                    b.Property<int?>("CountyCode")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("DraftId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("ForSomeoneElse")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid?>("LatestVisitId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("LocalStart")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Profession")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<string>("QuotedCurrency")
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<long?>("QuotedTotalMinor")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("RecipientName")
+                        .HasMaxLength(160)
+                        .HasColumnType("nvarchar(160)");
+
+                    b.Property<Guid>("Sender")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Step")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Town")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Channel", "Sender")
+                        .IsUnique();
+
+                    b.ToTable("BookingConversation");
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.BookingMessage", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("DeliveredAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("InboundId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Reply")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConversationId", "InboundId")
+                        .IsUnique();
+
+                    b.HasIndex("DeliveredAt", "Id");
+
+                    b.ToTable("BookingMessage");
+                });
+
             modelBuilder.Entity("MDaktari.Api.Visits.PaymentLedgerEntry", b =>
                 {
                     b.Property<Guid>("VisitId")
@@ -633,6 +731,13 @@ namespace MDaktari.Api.Coverage.Migrations
 
                     b.Property<Guid>("RequestKey")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("SourceChannel")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)")
+                        .HasDefaultValue("Web");
 
                     b.Property<DateTimeOffset>("StartsAt")
                         .HasColumnType("datetimeoffset");
@@ -1108,6 +1213,15 @@ namespace MDaktari.Api.Coverage.Migrations
                         .WithMany()
                         .HasForeignKey("CountyCode")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MDaktari.Api.Visits.BookingMessage", b =>
+                {
+                    b.HasOne("MDaktari.Api.Visits.BookingConversation", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 
