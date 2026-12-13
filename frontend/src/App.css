@@ -71,3 +71,5 @@ h3 { line-height: 1.25; margin-bottom: .4rem; }
 .account-page select, .account-page input, .account-page textarea { max-width: 100%; }
 .account-page .hero-actions { margin-bottom: 1rem; }
 .account-page .hero-actions .text-button { margin-top: 0; }
+
+.header-session { padding: .5rem 0; border: 0; background: none; color: inherit; cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: .25em; }

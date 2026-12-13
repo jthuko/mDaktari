@@ -55,7 +55,7 @@ public static partial class VisitEndpoints
             var schedule = await ResolveSearch(input, db, ct);
             if (schedule is null) return InvalidSearch();
             var owner = UserId(user);
-            return Results.Ok(await Candidates(db, input.CountyCode, input.Profession!, schedule.Value.Utc)
+            return Results.Ok(await Offered(db, input, schedule.Value.Utc)
                 .Select(candidate => new
                 {
                     candidate.Id, candidate.Name,
@@ -70,13 +70,16 @@ public static partial class VisitEndpoints
         MapParticipantReview(patient, Roles.Patient);
 
         var clinician = app.MapGroup("/api/clinician/visits").RequireAuthorization(policy => policy.RequireRole(Roles.Clinician));
+        MapPricing(clinician, patient);
+        MapCounselling(app, clinician);
+        MapPrescriptions(app, patient, clinician);
         clinician.MapGet("", ClinicianDashboardAsync);
         MapParticipantReview(clinician, Roles.Clinician);
         MapStaffDisputes(app);
         clinician.MapPost("/availability", AddAvailabilityAsync);
         clinician.MapDelete("/availability/{id:guid}", DeleteAvailabilityAsync);
-        clinician.MapPost("/{id:guid}/accept", (Guid id, ClaimsPrincipal user, CoverageContext db, CancellationToken ct) =>
-            RespondAsync(id, true, user, db, ct));
+        clinician.MapPost("/{id:guid}/accept", (Guid id, ClaimsPrincipal user, CoverageContext db, IWebHostEnvironment env, IConfiguration config, CancellationToken ct) =>
+            RespondAsync(id, true, user, db, ct, env, config));
         clinician.MapPost("/{id:guid}/decline", (Guid id, ClaimsPrincipal user, CoverageContext db, CancellationToken ct) =>
             RespondAsync(id, false, user, db, ct));
     }
@@ -97,36 +100,53 @@ public static partial class VisitEndpoints
         string? owner, string source, CoverageContext db, IWebHostEnvironment environment,
         IConfiguration configuration, CancellationToken ct, string? staffActor = null)
     {
+        if (input.Urgent) return (null, Results.BadRequest(new { error = Emergency(configuration) }));
+        if (input.Profession == Counselling && (!input.IsVirtual || source == PhoneSource))
+            return (null, Results.BadRequest(new { error = "Counselling is virtual only. Use the web, SMS or WhatsApp." }));
         if (input.RequestKey == Guid.Empty) return (null, Results.BadRequest(new { error = "A request key is required." }));
         var existing = await db.Visits.Include(row => row.Disputes).SingleOrDefaultAsync(row => row.PatientId == owner && row.SourceChannel == source && row.RequestKey == input.RequestKey, ct);
         if (existing is not null) return (existing, null);
-        var schedule = await ResolveSearch(new Search(input.CountryCode, input.CountyCode, input.Profession, input.LocalStart), db, ct);
+        var search = new Search(input.CountryCode, input.CountyCode, input.Profession, input.LocalStart,
+            input.IsVirtual, input.Mode == "Choose" ? input.ClinicianId : null, input.LowMood, input.Language);
+        var schedule = await ResolveSearch(search, db, ct);
         if (schedule is null ||
-            !Valid(input.Town, 120) || !Valid(input.Address, 350) ||
+            (!input.IsVirtual && (!Valid(input.Town, 120) || !Valid(input.Address, 350))) ||
             (input.ForSomeoneElse && (!input.AuthorizedCaregiver || !Valid(input.RecipientName, 160))) ||
             input.Mode is not ("Automatic" or "Choose") ||
             (input.Mode == "Choose" && !Valid(input.ClinicianId, 450)))
             return (null, Results.BadRequest(new { error = "Enter a valid visit location, future appointment, clinician choice and any required caregiver details." }));
 
-        var quote = CurrentQuote(environment, configuration, input.Profession!);
-        if (input.QuotedTotalMinor != quote?.TotalMinor || input.QuotedCurrency != quote?.Currency)
+        if (input.AssessmentOf is Guid prior && (input.Profession != "Doctor" || !input.IsVirtual || owner == null ||
+            !await db.Visits.AnyAsync(v => v.Id == prior && v.PatientId == owner && v.Referral == "PrescriberEvaluation" &&
+                (v.Status == Confirmed || v.Status == Completed), ct)))
+            return (null, Results.NotFound());
+        var phoneNumber = ContactPhone.Normalize(input.ContactPhoneNumber);
+        if (source == "Web" && input.Profession != Counselling && phoneNumber is null) return (null, Results.BadRequest(new { error = ContactPhone.InvalidMessage }));
+
+        var price = await PriceAsync(db, search, schedule.Value.Utc, environment, configuration, ct);
+        if (price.Error is not null) return (null, StateConflict(price.Error));
+        var quote = price.Quote;
+        if (input.QuotedRevision != price.Revision || input.QuotedTotalMinor != quote?.TotalMinor || input.QuotedCurrency != quote?.Currency)
             return (null, StateConflict("The visit price changed. Review the current quote before requesting again."));
 
-        var preferred = input.Mode == "Choose" ? input.ClinicianId : null;
-        var options = Candidates(db, input.CountyCode, input.Profession!, schedule.Value.Utc);
+        var preferred = price.DoctorId ?? search.ClinicianId;
+        var options = Offered(db, search, schedule.Value.Utc);
         var found = await options.AnyAsync(candidate => preferred == null || candidate.Id == preferred, ct);
         if (!found && preferred is not null)
             return (null, StateConflict("That clinician is unavailable for this visit. Choose another clinician or ask mDaktari to find one."));
         var row = new Visit
         {
             Id = Guid.NewGuid(), RequestKey = input.RequestKey, PatientId = owner, CountryCode = "KE",
-            CountyCode = input.CountyCode, Profession = input.Profession!, StartsAt = schedule.Value.Utc, TimeZoneId = schedule.Value.ZoneId,
-            Town = input.Town!.Trim(), Address = input.Address!.Trim(), ForSomeoneElse = input.ForSomeoneElse,
+            CountyCode = input.Profession == Counselling ? null : input.CountyCode,
+            LowMood = input.LowMood, Language = input.Language, Profession = input.Profession!, StartsAt = schedule.Value.Utc, TimeZoneId = schedule.Value.ZoneId,
+            AssessmentOf = input.AssessmentOf, IsVirtual = input.IsVirtual, TotalMinor = quote?.TotalMinor,
+            ConsultationMinor = quote?.TotalMinor - price.Travel, TravelMinor = quote is null ? null : price.Travel,
+            Town = input.IsVirtual ? "" : input.Town!.Trim(), Address = input.IsVirtual ? "" : input.Address!.Trim(), ContactPhoneNumber = phoneNumber, ForSomeoneElse = input.ForSomeoneElse,
             RecipientName = input.ForSomeoneElse ? input.RecipientName!.Trim() : null,
             PreferredClinicianId = preferred is not null && found ? preferred : null,
             SourceChannel = source,
             Status = found ? Awaiting : NoMatch,
-            Payment = found && quote is not null ? new VisitPayment { Quote = quote } : null
+            Payment = found && quote is not null && PaymentsEnabled(environment, configuration) ? new VisitPayment { Quote = quote } : null
         };
         db.Visits.Add(row);
         AddEvent(db, row, staffActor ?? owner!, staffActor is null ? Roles.Patient : Roles.Staff,
@@ -151,18 +171,21 @@ public static partial class VisitEndpoints
 
     private static async Task<IResult> AddAvailabilityAsync(AvailabilityInput input, ClaimsPrincipal user, CoverageContext db, CancellationToken ct)
     {
-        var zone = await VisitTime.ResolveAsync(db, input.CountryCode, input.CountyCode, ct);
+        var zone = input.Counselling ? TimeZoneInfo.FindSystemTimeZoneById(VisitTime.KenyaZoneId) :
+            await VisitTime.ResolveAsync(db, input.CountryCode, input.CountyCode, ct);
+        int? county = input.Counselling ? null : input.CountyCode;
         if (zone is null || VisitTime.ParseLocal(input.LocalStart, zone) is not { } start)
             return InvalidSearch();
 
         var clinicianId = UserId(user);
         await using var transaction = await LockAsync(db, ct);
-        if (!await db.Applications.AnyAsync(row => row.ApplicantId == clinicianId && row.Status == "Approved", ct))
+        if (!await db.Applications.AnyAsync(row => row.ApplicantId == clinicianId && row.Status == "Approved" &&
+            (row.Category == "Counsellor") == input.Counselling, ct))
             return Results.Forbid();
         var existing = await db.Availability.SingleOrDefaultAsync(row =>
-            row.ClinicianId == clinicianId && row.CountyCode == input.CountyCode && row.StartsAt == start, ct);
+            row.ClinicianId == clinicianId && row.CountyCode == county && row.StartsAt == start, ct);
         if (existing is not null) return Results.Ok();
-        db.Availability.Add(new Availability { Id = Guid.NewGuid(), ClinicianId = clinicianId, CountyCode = input.CountyCode, StartsAt = start, TimeZoneId = zone.Id });
+        db.Availability.Add(new Availability { Id = Guid.NewGuid(), ClinicianId = clinicianId, CountyCode = county, StartsAt = start, TimeZoneId = zone.Id });
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         return Results.Ok();
@@ -196,19 +219,21 @@ public static partial class VisitEndpoints
         var offers = new List<object>();
         foreach (var visit in potential)
             if (approved && await IsEligible(db, visit, clinicianId, ct))
-                offers.Add(new { visit.Id, visit.CountyCode, visit.Profession, visit.StartsAt, visit.TimeZoneId,
+                offers.Add(new { visit.Id, visit.IsVirtual, visit.CountyCode, visit.Profession, visit.StartsAt, visit.TimeZoneId,
                     expectedPayoutMinor = visit.Payment?.Quote.ClinicianMinor, currency = visit.Payment?.Quote.Currency });
         var assigned = await db.Visits.AsNoTracking().Include(row => row.Disputes).Where(row => row.AssignedClinicianId == clinicianId &&
             (row.Status == Confirmed || row.Status == Cancelled || row.Status == Completed || row.Status == Disputed)).OrderBy(row => row.StartsAt).ToListAsync(ct);
         return Results.Ok(new
         {
             approved, slots, offers,
+            counselling = approved && await db.Applications.AnyAsync(a => a.ApplicantId == clinicianId && a.Category == "Counsellor", ct),
             assigned = assigned.Select(row => row.Status != Cancelled
                 ? PrivateView(row) : new { row.Id, row.CountryCode, row.CountyCode, row.Profession, row.StartsAt, row.TimeZoneId, row.Status, row.PatientConfirmedAt, row.ClinicianConfirmedAt, review = ReviewSummary(row) })
         });
     }
 
-    private static async Task<IResult> RespondAsync(Guid id, bool accept, ClaimsPrincipal user, CoverageContext db, CancellationToken ct)
+    private static async Task<IResult> RespondAsync(Guid id, bool accept, ClaimsPrincipal user, CoverageContext db, CancellationToken ct,
+        IWebHostEnvironment? env = null, IConfiguration? config = null, string? link = null)
     {
         var clinicianId = UserId(user);
         await using var transaction = await LockAsync(db, ct);
@@ -226,6 +251,17 @@ public static partial class VisitEndpoints
         {
             if (visit.Payment is not null && visit.Payment.State != "Held")
                 return StateConflict("The simulated hold must be verified before accepting.");
+            if (visit.Profession == Counselling)
+            {
+                visit.SessionLink = SessionUrl(link, env!, config!);
+                if (visit.SessionLink is null)
+                    return Results.BadRequest(new { error = "Provide a private HTTPS session link from the approved session host." });
+                if (await db.Visits.AnyAsync(v => v.SessionLink == visit.SessionLink && v.Id != visit.Id, ct))
+                    return StateConflict("Use a unique private session link for this appointment.");
+                if (visit.ConversationId is Guid thread)
+                    db.Add(new BookingMessage { ConversationId = thread, InboundId = Guid.NewGuid(), JoinVisitId = visit.Id,
+                        Reply = $"Appointment {visit.Id} confirmed. Private join link {visit.SessionLink}" });
+            }
             visit.AssignedClinicianId = clinicianId;
             visit.Status = Confirmed;
             AddEvent(db, visit, clinicianId, Roles.Clinician, Confirmed, DateTimeOffset.UtcNow);
@@ -247,13 +283,18 @@ public static partial class VisitEndpoints
     }
 
     private static IQueryable<Candidate> AvailableCandidates(CoverageContext db, Visit visit) =>
-        Candidates(db, visit.CountyCode, visit.Profession, visit.StartsAt)
+        VisitCandidates(db, visit)
             .Where(candidate => (visit.PreferredClinicianId == null || visit.PreferredClinicianId == candidate.Id) &&
                 !db.VisitDeclines.Any(row => row.VisitId == visit.Id && row.ClinicianId == candidate.Id));
 
     private static Task<bool> IsEligible(CoverageContext db, Visit visit, string clinicianId, CancellationToken ct) =>
-        Candidates(db, visit.CountyCode, visit.Profession, visit.StartsAt)
+        VisitCandidates(db, visit)
             .AnyAsync(row => row.Id == clinicianId, ct);
+
+    private static IQueryable<Candidate> VisitCandidates(CoverageContext db, Visit visit) =>
+        visit.Profession == Counselling
+            ? Counsellors(db, visit.StartsAt, visit.LowMood, visit.Language)
+            : Candidates(db, visit.CountyCode!.Value, visit.Profession, visit.StartsAt);
 
     private static IQueryable<Candidate> Candidates(CoverageContext db, int countyCode, string profession, DateTimeOffset start)
     {
@@ -293,6 +334,15 @@ public static partial class VisitEndpoints
     private static async Task<(DateTimeOffset Utc, string ZoneId)?> ResolveSearch(
         Search input, CoverageContext db, CancellationToken ct)
     {
+        if (input.Urgent) return null;
+        if (input.Profession == Counselling)
+        {
+            if (!input.IsVirtual || input.Language is not (null or "English" or "Kiswahili")) return null;
+            var kenya = TimeZoneInfo.FindSystemTimeZoneById(VisitTime.KenyaZoneId);
+            return VisitTime.ParseLocal(input.LocalStart, kenya) is { } time ? (time, kenya.Id) : null;
+        }
+        if (input.LowMood || input.Language != null) return null;
+        if (input.IsVirtual && input.Profession != "Doctor") return null;
         if (input.Profession is not ("Doctor" or "Nurse" or "Physiotherapist")) return null;
         var zone = await VisitTime.ResolveAsync(db, input.CountryCode, input.CountyCode, ct);
         return zone is not null && VisitTime.ParseLocal(input.LocalStart, zone) is { } utc
@@ -308,7 +358,10 @@ public static partial class VisitEndpoints
 
     private static object PrivateView(Visit row, Candidate? clinician = null) => new
     {
-        row.Id, row.CountryCode, row.CountyCode, row.Profession, row.Town, row.Address, row.SourceChannel,
+        row.Id, row.AssessmentOf, row.IsVirtual, lowMood = row.LowMood && row.SourceChannel == "Web", row.Language, row.Referral,
+        sessionLink = row.Status == Confirmed && row.StartsAt > DateTimeOffset.UtcNow - Duration ? row.SessionLink : null,
+        row.TotalMinor, row.ConsultationMinor, row.TravelMinor, row.PreferredClinicianId,
+        row.CountryCode, row.CountyCode, row.Profession, row.Town, row.Address, row.ContactPhoneNumber, row.SourceChannel,
         row.ForSomeoneElse, row.RecipientName, row.StartsAt, row.TimeZoneId,
         row.PatientConfirmedAt, row.ClinicianConfirmedAt,
         completionEligibleAt = row.StartsAt,
@@ -329,9 +382,11 @@ public static partial class VisitEndpoints
         public required string Id { get; init; }
         public required string Name { get; init; }
     }
-    public sealed record Search(string? CountryCode, int CountyCode, string? Profession, string? LocalStart);
-    public sealed record AvailabilityInput(string? CountryCode, int CountyCode, string? LocalStart);
+    public sealed record Search(string? CountryCode, int CountyCode, string? Profession, string? LocalStart, bool IsVirtual = false, string? ClinicianId = null,
+        bool LowMood = false, string? Language = null, bool Urgent = false, Guid? AssessmentOf = null);
+    public sealed record AvailabilityInput(string? CountryCode, int CountyCode, string? LocalStart, bool Counselling = false);
     public sealed record CreateVisit(Guid RequestKey, string? CountryCode, int CountyCode, string? Profession,
         string? LocalStart, string? Town, string? Address, bool ForSomeoneElse, bool AuthorizedCaregiver,
-        string? RecipientName, string? Mode, string? ClinicianId, long? QuotedTotalMinor = null, string? QuotedCurrency = null);
+        string? RecipientName, string? Mode, string? ClinicianId, long? QuotedTotalMinor = null, string? QuotedCurrency = null, string? ContactPhoneNumber = null,
+        bool IsVirtual = false, Guid? QuotedRevision = null, bool LowMood = false, string? Language = null, bool Urgent = false, Guid? AssessmentOf = null);
 }

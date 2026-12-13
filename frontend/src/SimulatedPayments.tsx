@@ -3,7 +3,7 @@ import { api, useAction } from './account-api'
 import { localTime } from './visit-time'
 import { money } from './payment-money'
 
-export type Quote = { totalMinor: number; commissionMinor: number; clinicianMinor: number; currency: string }
+export type Quote = { revision?: string; consultationMinor?: number; travelMinor?: number; totalMinor: number; commissionMinor: number; clinicianMinor: number; currency: string }
 export type VisitPayment = { quote: Quote; state: string; pendingOperationId?: string }
 type Operation = { id: string; kind: string; status: string; attempts: number; detail?: string }
 const operationStatus: Record<string, string> = {

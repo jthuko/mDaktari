@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using MDaktari.Api.Coverage;
 using MDaktari.Api.Visits;
 using Microsoft.AspNetCore.Identity;
@@ -141,7 +141,7 @@ public sealed partial class CountyDirectoryTests
             {
                 var email = name + "@example.test";
                 await AssertCode(client, "account/register", HttpStatusCode.OK,
-                    new { email, password, role, countryCode = "KE", countyCode = 47 });
+                    new { email, password, role, countryCode = "KE", countyCode = 47, phoneNumber = "0712345678" });
                 await Login(client, email);
             }
 
@@ -167,3 +167,4 @@ public sealed partial class CountyDirectoryTests
         Assert.True(result.StatusCode == code, $"{path}: expected {code}, got {result.StatusCode}: {await result.Content.ReadAsStringAsync()}");
     }
 }
+

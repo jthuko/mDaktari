@@ -1,6 +1,7 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { api, useAction } from './account-api'
 import './App.css'
-import AccountPage from './AccountPage'
+import AccountPage, { type Session } from './AccountPage'
 import { CountrySelection, KenyaCoverage } from './Coverage'
 
 const visitSteps = [
@@ -18,6 +19,7 @@ function Landing() {
             <h1>Healthcare that comes to your home.</h1>
             <p className="intro">mDaktari is building a simpler way to arrange home visits from doctors, nurses, and physiotherapists across Africa, starting in Kenya.</p>
             <div className="hero-actions">
+              <a className="button" href="/visits/request?profession=Counselling">Virtual Counselling</a>
               <a className="button" href="/visits/request">Request a home visit <span aria-hidden="true">→</span></a>
               <a href="/register?role=clinician">Apply as a clinician</a>
             </div>
@@ -52,9 +54,20 @@ function Landing() {
 
 export default function App() {
   const path = window.location.pathname.replace(/\/$/, '')
+  const [session, setSession] = useState<Session>()
+  const [sessionError, setSessionError] = useState(false)
+  const { busy, error, run } = useAction()
+
+  useEffect(() => {
+    let active = true
+    api<Session>('account/session').then(value => { if (active) setSession(value) })
+      .catch(() => { if (active) setSessionError(true) })
+    return () => { active = false }
+  }, [])
+
   const coverage = path === '/coverage'
   const kenya = path === '/coverage/kenya'
-  const accountPage = ['/register', '/sign-in', '/account', '/clinician/application', '/staff/mfa', '/staff/reviews', '/staff/disputes', '/staff/payments', '/staff/phone-bookings', '/visits', '/visits/request', '/visits/favorites', '/clinician/offers'].includes(path)
+  const accountPage = ['/private', '/orders', '/pickup', '/register', '/sign-in', '/account', '/clinician/application', '/staff/mfa', '/staff/reviews', '/staff/disputes', '/staff/payments', '/staff/phone-bookings', '/visits', '/visits/request', '/visits/favorites', '/clinician/offers'].includes(path)
 
   useEffect(() => {
     document.title = accountPage ? 'Accounts | mDaktari' : kenya ? 'Kenya coverage | mDaktari' : coverage ? 'Choose your country | mDaktari' : 'mDaktari | Healthcare that comes to your home'
@@ -77,11 +90,15 @@ export default function App() {
             <a href="/#how-it-works">How it works</a>
             <a href="/account">Account</a>
             <a href="/coverage" aria-current={coverage ? 'page' : kenya ? 'location' : undefined}>Coverage</a>
+            {session?.signedIn ? <button type="button" className="header-session" disabled={busy}
+              onClick={() => void run(async () => { await api('account/logout', 'POST'); location.assign('/') })}>Sign out</button>
+              : session && <a href={path === '/visits/request' ? '/sign-in?next=request' : '/sign-in'}>Sign in</a>}
           </nav>
         </div>
+        {error && <p className="wrap" role="alert">{error}</p>}
       </header>
       <main id="main">
-        {coverage ? <CountrySelection /> : kenya ? <KenyaCoverage /> : accountPage ? <AccountPage path={path} /> : path === '' ? <Landing /> : (
+        {coverage ? <CountrySelection /> : kenya ? <KenyaCoverage /> : accountPage ? <AccountPage path={path} session={session} sessionError={sessionError} /> : path === '' ? <Landing /> : (
           <section className="wrap directory">
             <h1>Page unavailable</h1>
             <a href="/">Return to mDaktari</a>
@@ -94,3 +111,4 @@ export default function App() {
     </>
   )
 }
+

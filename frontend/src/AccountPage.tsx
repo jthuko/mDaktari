@@ -6,9 +6,11 @@ import DisputeQueue from './DisputeQueue'
 import StaffPayments from './SimulatedPayments'
 import PhoneBooking from './PhoneBooking'
 import Favorites from './Favorites'
+import { Orders, PrivateUpdate } from './Prescriptions'
+import PhoneLinkPanel from './PhoneLinkPanel'
 import { ProfileForm, RequestVisit, MyVisits, ClinicianOffers } from './VisitPage'
 
-type Session = { signedIn: boolean; role: string | null; mfa: boolean }
+export type Session = { signedIn: boolean; role: string | null; mfa: boolean }
 type County = { code: number; name: string }
 type Application = {
   id: string; legalName: string; category: string; regulator: string; licenseNumber: string
@@ -56,7 +58,10 @@ function AccountForm({ register }: { register: boolean }) {
           <label>Email<input type="email" name="email" autoComplete="username" maxLength={254} required /></label>
           <label>Password<input type="password" name="password" maxLength={128} minLength={register ? 12 : undefined}
             autoComplete={register ? 'new-password' : 'current-password'} required /></label>
-          {register && <LocationFields />}{register && <p>Use at least 12 characters with uppercase and lowercase letters, a number, and a symbol.</p>}
+          {register && <>
+            <label>Phone number<input name="phoneNumber" type="tel" autoComplete="tel" maxLength={40} required /></label>
+            <LocationFields />
+          </>}{register && <p>Use at least 12 characters with uppercase and lowercase letters, a number, and a symbol.</p>}
         </>}
         <button className="button" disabled={busy}>{register ? 'Register' : challenge ? 'Verify sign-in' : 'Sign in'}</button>
       </form>
@@ -141,7 +146,7 @@ function ClinicianForm() {
     }}>
       <label>Legal name<input name="legalName" maxLength={160} defaultValue={application?.legalName} required /></label>
       <label>Professional category<select name="category" defaultValue={application?.category} required>
-        <option>Doctor</option><option>Nurse</option><option>Physiotherapist</option>
+        <option>Doctor</option><option>Nurse</option><option>Physiotherapist</option><option>Counsellor</option>
       </select></label>
       <label>Licensing regulator<input name="regulator" maxLength={120} defaultValue={application?.regulator} required /></label>
       <label>Registration or license number<input name="licenseNumber" maxLength={100} defaultValue={application?.licenseNumber} required /></label>
@@ -188,10 +193,21 @@ function ReviewQueue() {
         {application.status === 'Submitted' && <form onSubmit={event => {
           const decision = inputData(event)
           void run(async () => {
-            await api('staff/reviews/' + application.id, 'POST', { ...decision, version: application.version })
+            await api('staff/reviews/' + application.id, 'POST', { ...decision,
+              virtualPrescribingUntil: decision.virtualPrescribingUntil ? new Date(String(decision.virtualPrescribingUntil)).toISOString() : null,
+              depressionCareVerified: decision.depressionCareVerified === 'on', version: application.version })
             setApplications(await api<Application[]>('staff/reviews'))
           })
         }}>
+          {application.category === 'Doctor' && <label>Verified virtual prescribing scope valid until (optional, local time)
+            <input type="datetime-local" name="virtualPrescribingUntil" />
+            <small>Grant only after checking credentials and scope. Document the evidence below. Simulator only.</small>
+          </label>}
+          {application.category === 'Counsellor' && <>
+            <label className="check"><input type="checkbox" name="depressionCareVerified" /> I verified eligibility for depression care. Record evidence below.</label>
+            <label>Verified session languages<select name="sessionLanguage"><option value="">Unspecified</option>
+              <option>English</option><option>Kiswahili</option><option>Both</option></select></label>
+          </>}
           <label>Decision<select name="decision">
             <option value="CorrectionsRequested">Request corrections</option>
             <option value="Approved">Approve</option>
@@ -205,25 +221,20 @@ function ReviewQueue() {
   </>
 }
 
-export default function AccountPage({ path }: { path: string }) {
-  const [session, setSession] = useState<Session>()
-  const [sessionError, setSessionError] = useState(false)
-  const { busy, error, run } = useAction()
-
-  useEffect(() => {
-    let active = true
-    api<Session>('account/session').then(value => { if (active) setSession(value) })
-      .catch(() => { if (active) setSessionError(true) })
-    return () => { active = false }
-  }, [])
+export default function AccountPage({ path, session, sessionError }: {
+  path: string; session?: Session; sessionError: boolean
+}) {
 
   let content
   if (path === '/register' || path === '/sign-in') content = <AccountForm register={path === '/register'} />
+  else if (path === '/private') content = <PrivateUpdate />
   else if (sessionError) content = <p role="alert">Unable to check your session. Reload to try again.</p>
   else if (!session) content = <p role="status">Checking your session…</p>
   else if (!session.signedIn && path === '/visits/request') content =
     <p><a className="button" href="/sign-in?next=request">Sign in to request a home visit</a></p>
   else if (!session.signedIn) content = <p><a href="/sign-in">Sign in</a> to continue.</p>
+  else if (path === '/orders' && session.role === 'Patient') content = <Orders />
+  else if (path === '/pickup' && session.role === 'Pharmacy') content = <Orders pharmacy />
   else if (path === '/clinician/application' && session.role === 'Clinician') content = <ClinicianForm />
   else if (path === '/staff/mfa' && session.role === 'Staff' && !session.mfa) content = <Enrollment />
   else if (path === '/staff/phone-bookings' && session.role === 'Staff') content = session.mfa
@@ -239,17 +250,17 @@ export default function AccountPage({ path }: { path: string }) {
   else if (path === '/visits' && session.role === 'Patient') content = <MyVisits />
   else if (path === '/clinician/offers' && session.role === 'Clinician') content = <ClinicianOffers />
   else if (path === '/account') content = <><h1>Your account</h1>
+    {session.role === 'Pharmacy' && <a href="/pickup">Pharmacy pickup</a>}
     {session.role === 'Clinician' && <p><a href="/clinician/application">Clinician application</a> · <a href="/clinician/offers">Availability and offers</a></p>}
     {session.role === 'Staff' && <a href={session.mfa ? '/staff/reviews' : '/staff/mfa'}>{session.mfa ? 'Review queue' : 'Set up MFA'}</a>}
     {session.role === 'Patient' && <p><a href="/visits/request">Request a home visit</a> · <a href="/visits">My visits</a> · <a href="/visits/favorites">Favorite clinicians</a></p>}
     {(session.role === 'Patient' || session.role === 'Clinician') && <ProfileForm />}
+    {session.role === 'Patient' && <PhoneLinkPanel />}
   </>
   else content = <><h1>Access restricted</h1><a href="/account">Return to your account</a></>
 
   return <section className="wrap account-page">
     {content}
-    {session?.signedIn && path !== '/sign-in' && path !== '/register' && <button className="text-button" disabled={busy}
-      onClick={() => void run(async () => { await api('account/logout', 'POST'); location.assign('/') })}>Sign out</button>}
-    {error && <p role="alert">{error}</p>}
   </section>
 }
+

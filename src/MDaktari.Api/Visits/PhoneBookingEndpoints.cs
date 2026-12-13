@@ -35,13 +35,16 @@ public static partial class VisitEndpoints
         routes.MapPost("/quote", async (Search input, CoverageContext db, IWebHostEnvironment environment,
             IConfiguration configuration, CancellationToken ct) =>
         {
+            if (input.Profession == Counselling) return Results.BadRequest(new { error = "Use web, SMS or WhatsApp for virtual counselling." });
             var schedule = await ResolveSearch(input, db, ct);
             if (schedule is null) return InvalidSearch();
 
+            var price = await PriceAsync(db, input with { ClinicianId = null }, schedule.Value.Utc, environment, configuration, ct);
+            if (price.Error is not null) return StateConflict(price.Error);
             var county = await db.Counties.SingleAsync(row => row.Code == input.CountyCode, ct);
             return Results.Ok(new
             {
-                quote = CurrentQuote(environment, configuration, input.Profession!),
+                quote = price.Display,
                 county = county.Name,
                 startsAt = schedule.Value.Utc,
                 timeZoneId = schedule.Value.ZoneId
@@ -68,7 +71,7 @@ public static partial class VisitEndpoints
 
         var actor = UserId(user);
         await using var transaction = await LockAsync(db, ct);
-        var (visit, error) = await PrepareBookingAsync(input.Visit with { Mode = "Automatic", ClinicianId = null },
+        var (visit, error) = await PrepareBookingAsync(input.Visit with { Mode = "Automatic", ClinicianId = null, ContactPhoneNumber = callbackNumber },
             null, PhoneSource, db, environment, configuration, ct, staffActor: actor);
         if (error is not null) return error;
         var booking = visit!;

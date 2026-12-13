@@ -8,6 +8,9 @@ public sealed class BookingConversation
     public Guid Id { get; init; }
     public required string Channel { get; init; }
     public Guid Sender { get; init; }
+    public string? SenderPhone { get; init; }
+    public Guid? AssessmentOf { get; set; }
+    public Guid? DraftPhoneLinkId { get; set; }
     public string OwnerId => $"message-{Id:N}";
     public string Step { get; set; } = "Idle";
     public Guid DraftId { get; set; }
@@ -19,6 +22,10 @@ public sealed class BookingConversation
     public string? Town { get; set; }
     public string? Address { get; set; }
     public string? LocalStart { get; set; }
+    public bool LowMood { get; set; }
+    public string? Language { get; set; }
+    public bool IsVirtual { get; set; }
+    public Guid? QuotedRevision { get; set; }
     public long? QuotedTotalMinor { get; set; }
     public string? QuotedCurrency { get; set; }
 
@@ -27,6 +34,13 @@ public sealed class BookingConversation
         var conversation = model.Entity<BookingConversation>();
         conversation.HasIndex(row => new { row.Channel, row.Sender }).IsUnique();
         conversation.Property(row => row.Channel).HasMaxLength(12);
+        conversation.Property(row => row.SenderPhone).HasMaxLength(16);
+
+        var access = model.Entity<LinkedTextVisit>();
+        access.HasKey(row => row.VisitId);
+        access.Property(row => row.VisitId).ValueGeneratedNever();
+        access.HasOne<Visit>().WithOne().HasForeignKey<LinkedTextVisit>(row => row.VisitId).OnDelete(DeleteBehavior.Restrict);
+        access.HasOne<BookingConversation>().WithMany().HasForeignKey(row => row.ConversationId);
         conversation.Property(row => row.Step).HasMaxLength(20);
         conversation.Property(row => row.Profession).HasMaxLength(30);
         conversation.Property(row => row.RecipientName).HasMaxLength(160);
@@ -43,8 +57,12 @@ public sealed class BookingConversation
     }
 }
 
+public sealed record LinkedTextVisit(Guid VisitId, Guid ConversationId, Guid PhoneLinkId);
+
 public sealed class BookingMessage
 {
+    public Guid? DocumentVisitId { get; init; }
+    public Guid? JoinVisitId { get; init; }
     public long Id { get; init; }
     public Guid ConversationId { get; init; }
     public Guid InboundId { get; init; }
@@ -60,6 +78,22 @@ public static class BookingMessageDelivery
         var message = await db.Set<BookingMessage>().Where(row => row.DeliveredAt == null)
             .OrderBy(row => row.Id).FirstOrDefaultAsync(ct);
         if (message is null) return false;
+
+        if (message.DocumentVisitId is Guid visitId &&
+            !await VisitEndpoints.CanNotifyAsync(db, visitId, message.ConversationId, ct))
+        {
+            db.Remove(message);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return true;
+        }
+        if (message.JoinVisitId is Guid id && !await VisitEndpoints.CanDeliverJoinAsync(db, id, message.ConversationId, ct))
+        {
+            db.Remove(message);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return true;
+        }
 
         // For the simulator, visibility in the local inbox is the delivery itself.
         message.DeliveredAt = DateTimeOffset.UtcNow;

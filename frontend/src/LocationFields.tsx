@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 
 export type County = { code: number; name: string }
 export type ServiceArea = { countryCode: string; countyCode: number }
-export type Profile = ServiceArea & { displayName?: string }
+export type Profile = ServiceArea & { displayName?: string; phoneNumber?: string }
 export type ProfileResponse = { email: string; profile: Profile | null }
 
 export default function LocationFields({ initial, label = 'County', onChange, onLocationChange }: {
@@ -48,3 +48,4 @@ export default function LocationFields({ initial, label = 'County', onChange, on
     </>}
   </>
 }
+

@@ -58,8 +58,14 @@ public static partial class VisitEndpoints
 
     private static VisitQuote? CurrentQuote(IWebHostEnvironment environment, IConfiguration configuration, string profession)
     {
-        if (!PaymentsEnabled(environment, configuration)) return null;
         var price = configuration.GetValue<long>($"SimulatedPayments:PricesMinor:{profession}");
+        if (!PaymentsEnabled(environment, configuration) &&
+            (profession != "Doctor" || !environment.IsDevelopment() || price <= 0)) return null;
+        return CalculateQuote(configuration, price);
+    }
+
+    private static VisitQuote CalculateQuote(IConfiguration configuration, long price)
+    {
         var basisPoints = configuration.GetValue<int>("SimulatedPayments:CommissionBasisPoints");
         if (price <= 0 || price > 100_000_000 || basisPoints is < 0 or > 10_000)
             throw new InvalidOperationException("Invalid development simulator pricing.");

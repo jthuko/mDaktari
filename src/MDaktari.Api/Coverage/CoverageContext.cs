@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using MDaktari.Api.Clinicians;
@@ -26,8 +26,12 @@ public sealed class CoverageContext(DbContextOptions<CoverageContext> options) :
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        PhoneLinkEndpoints.Configure(modelBuilder);
         ProfileEndpoints.Configure(modelBuilder);
         VisitModels.Configure(modelBuilder);
+        Prescription.Configure(modelBuilder);
+        modelBuilder.Entity<DoctorPricing>().HasKey(p => p.DoctorId);
+        modelBuilder.Entity<DoctorPricing>().HasOne<IdentityUser>().WithOne().HasForeignKey<DoctorPricing>(p => p.DoctorId);
         modelBuilder.Entity<IdentityRole>().HasData(
             new IdentityRole { Id = "patient", Name = "Patient", NormalizedName = "PATIENT", ConcurrencyStamp = "patient" },
             new IdentityRole { Id = "clinician", Name = "Clinician", NormalizedName = "CLINICIAN", ConcurrencyStamp = "clinician" },

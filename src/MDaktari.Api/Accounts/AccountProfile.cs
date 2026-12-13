@@ -11,6 +11,7 @@ public sealed class AccountProfile
     public required string CountryCode { get; set; }
     public int CountyCode { get; set; }
     public string? DisplayName { get; set; }
+    public string? PhoneNumber { get; set; }
 }
 
 public static class ProfileEndpoints
@@ -32,6 +33,8 @@ public static class ProfileEndpoints
         {
             if (input.DisplayName?.Length > 120 || !await ValidLocation(db, input.CountryCode, input.CountyCode, ct))
                 return Results.BadRequest(new { error = "Choose Kenya and a valid county. Display names can have up to 120 characters." });
+            var phoneNumber = ContactPhone.Normalize(input.PhoneNumber);
+            if (phoneNumber is null) return Results.BadRequest(new { error = ContactPhone.InvalidMessage });
             var id = user.FindFirstValue(ClaimTypes.NameIdentifier)!;
             var profile = await db.Profiles.FindAsync([id], ct);
             if (profile is null)
@@ -41,6 +44,7 @@ public static class ProfileEndpoints
             }
             profile.CountyCode = input.CountyCode;
             profile.DisplayName = input.DisplayName?.Trim();
+            profile.PhoneNumber = phoneNumber;
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateException exception) when (exception.InnerException is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 })
             {
@@ -58,8 +62,10 @@ public static class ProfileEndpoints
         profiles.HasOne<County>().WithMany().HasForeignKey(row => row.CountyCode).OnDelete(DeleteBehavior.Restrict);
         profiles.Property(row => row.CountryCode).HasMaxLength(2);
         profiles.Property(row => row.DisplayName).HasMaxLength(120);
+        profiles.Property(row => row.PhoneNumber).HasMaxLength(16);
         profiles.ToTable(table => table.HasCheckConstraint("CK_Profiles_Kenya", "[CountryCode] = 'KE'"));
     }
 
-    public sealed record ProfileInput(string? CountryCode, int CountyCode, string? DisplayName);
+    public sealed record ProfileInput(string? CountryCode, int CountyCode, string? DisplayName, string? PhoneNumber);
 }
+

@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Net;
 using MDaktari.Api.Coverage;
 using MDaktari.Api.Visits;
@@ -35,7 +35,7 @@ public sealed partial class CountyDirectoryTests
                     ["MDaktariStaff:Email"] = staffEmail, ["MDaktariStaff:Password"] = password
                 }).Build());
             await AssertCode(clinician, "account/register", HttpStatusCode.OK,
-                new { email = clinicianEmail, password, role = "Clinician", countryCode = "KE", countyCode = 47 });
+                new { email = clinicianEmail, password, role = "Clinician", countryCode = "KE", countyCode = 47, phoneNumber = "0712345678" });
             await Login(clinician, clinicianEmail);
             using var application = await Mutate(clinician, "clinician/application", new
             {

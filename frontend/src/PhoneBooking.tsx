@@ -80,14 +80,15 @@ export default function PhoneBooking() {
       <p>{review.visit.address}</p>
       <p>{localTime(review.startsAt, review.timeZoneId)}</p>
       <p>{review.quote
-        ? 'Simulated total ' + money(review.quote.totalMinor, review.quote.currency)
+        ? 'Consultation ' + money(review.quote.consultationMinor ?? review.quote.totalMinor, 'KES') +
+          ' · Travel ' + money(review.quote.travelMinor ?? 0, 'KES') + ' · Total ' + money(review.quote.totalMinor, 'KES')
         : 'No payment hold is required for this request.'}</p>
       <form onSubmit={event => {
         const data = inputData(event)
         void run(async () => {
           const result = await api<Booking>(endpoint, 'POST', {
             callbackNumber: review.callbackNumber, callerAgreed: data.agreed === 'on',
-            visit: { ...review.visit, quotedTotalMinor: review.quote?.totalMinor, quotedCurrency: review.quote?.currency },
+            visit: { ...review.visit, quotedRevision: review.quote?.revision, quotedTotalMinor: review.quote?.totalMinor, quotedCurrency: review.quote?.currency },
           })
           setBooking(result)
           setReview(null)

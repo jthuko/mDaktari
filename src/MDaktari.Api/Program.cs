@@ -32,6 +32,14 @@ builder.Services.AddAuthorizationBuilder().AddPolicy(Accounts.StaffReview,
 builder.Services.AddAntiforgery(options => options.HeaderName = "X-CSRF-Token");
 
 var app = builder.Build();
+if (app.Configuration.GetValue<bool>("provision-demo-pickup"))
+{
+    if (!app.Environment.IsDevelopment() || !app.Configuration.GetValue<bool>("SimulatedPrescriptions:Enabled"))
+        throw new InvalidOperationException("Pharmacy simulation is disabled.");
+    await using var scope = app.Services.CreateAsyncScope();
+    await Accounts.ProvisionPharmacyAsync(scope.ServiceProvider, app.Configuration);
+    return;
+}
 if (app.Configuration.GetValue<bool>("provision-staff"))
 {
     if (!app.Environment.IsDevelopment()) throw new InvalidOperationException("Local provisioning requires Development.");
@@ -45,7 +53,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.Use(async (http, next) =>
 {
-    if (http.Request.Path.StartsWithSegments("/api/account") ||
+    if (http.Request.Path.StartsWithSegments("/api/account") || http.Request.Path.StartsWithSegments("/api/pickup") ||
         http.Request.Path.StartsWithSegments("/api/visits") || http.Request.Path.StartsWithSegments("/api/clinician") || http.Request.Path.StartsWithSegments("/api/staff"))
     {
         http.Response.Headers.CacheControl = "no-store";
@@ -63,6 +71,7 @@ app.MapHealthChecks("/health");
 app.MapGet("/api/coverage/counties", async (CoverageContext db, CancellationToken cancellationToken) =>
     await db.Counties.AsNoTracking().OrderBy(county => county.Code).ToListAsync(cancellationToken));
 app.MapAccounts();
+app.MapPhoneLinks();
 app.MapClinicians();
 app.MapProfiles();
 app.MapVisits();

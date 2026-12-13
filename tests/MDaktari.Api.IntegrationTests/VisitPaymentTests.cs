@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using MDaktari.Api.Coverage;
 using MDaktari.Api.Visits;
 using Microsoft.AspNetCore.Identity;
@@ -162,7 +162,7 @@ public sealed partial class CountyDirectoryTests
             async Task Register(HttpClient client, string email, string role)
             {
                 await AssertCode(client, "account/register", HttpStatusCode.OK,
-                    new { email, password, role, countryCode = "KE", countyCode = 47 });
+                    new { email, password, role, countryCode = "KE", countyCode = 47, phoneNumber = "0712345678" });
                 await Login(client, email);
             }
 
@@ -176,7 +176,7 @@ public sealed partial class CountyDirectoryTests
                     new { countryCode = "KE", countyCode = 47, localStart });
                 using var booking = await Mutate(patient, "visits", new
                 {
-                    requestKey = Guid.NewGuid(), countryCode = "KE", countyCode = 47, profession = "Nurse",
+                    requestKey = Guid.NewGuid(), countryCode = "KE", countyCode = 47, profession = "Nurse", contactPhoneNumber = "0712345678",
                     localStart, town = "Synthetic town", address = "Synthetic address", mode = "Automatic",
                     quotedTotalMinor = 250_000, quotedCurrency = "KES"
                 });
@@ -241,3 +241,4 @@ public sealed partial class CountyDirectoryTests
             static string Refund(Guid id) => $"staff/payments/{id}/refund";
         });
 }
+

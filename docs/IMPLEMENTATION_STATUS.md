@@ -1,5 +1,64 @@
 # Implementation status
 
+## Virtual visit prescription simulator, 2026-12-13
+
+See [local setup, exchange mapping and production gates](PRESCRIPTION_SIMULATOR.md). The application now separates medication assessment referrals from clinician-reviewed orders. Development-only issuance requires an active doctor grant and an assigned virtual doctor encounter that has started. The local fingerprint has no signature authority. Simulated pharmacy staff can record handovers for one assigned location. No medication payment or delivery is implemented.
+
+The Release solution build passed with the existing Identity NU1902 warnings. All 14 Release SQL integration tests passed with no skips. The React production build and lint passed. The migration chain applied to fresh isolated SQL databases and MDaktariOrderQA1213.
+
+Chrome 158 used separate clinician, patient and pharmacy sessions with a synthetic encounter and credential fixture. It verified draft review, explicit approval, patient portal access, a partial handover, cancellation and removal of the dispensing form. The local database retained the three events and zero visit payments. The local API log contained none of the three synthetic product, dose and instruction markers checked.
+
+PrescriptionTests covered a counselling referral followed by a separately booked virtual doctor assessment, denied counsellor access, grant expiry, retry after an unavailable destination, duplicate issue requests, owner isolation, guest SMS and WhatsApp invitations, forwarded and expired invitation rejection, neutral notices, pharmacy isolation, competing fills, partial fills, replacement and cancellation. Guest verification and message delivery were tested through the API and local outbox. No regulator, live messaging, payment, signing or pharmacy connection was exercised.
+
+## Virtual Counselling
+
+Local verification on 2026-12-13 passed the Release build, all 13 SQL integration tests, the frontend production build and lint. The worker still reported the two Identity NU1902 warnings. The migration applied to the isolated MDaktariCounsellingQA1212 database after a timeout retry. Headless Chrome 158 verified virtual slot creation, urgent-help interruption, a low-mood request without location fields, the KES 2,000 preview, confirmation, referral recording and patient entry into the simulator. Provider credentials were synthetic SQL fixtures. The browser walkthrough ran with payments disabled.
+
+CounsellingTests exercises the API and local message delivery directly, including guest SMS, linked WhatsApp and SMS, replay, missing eligibility, cancellation before delivery, unauthorized access, urgent help and the simulated hold requirement. No live delivery, payment or video service was tested.
+
+Apply the VirtualCounselling migration. Staff using MFA review the Counsellor category, record verification evidence, confirm languages and explicitly verify depression-care eligibility. Approved counsellors publish one-hour virtual slots in East Africa Time. A counselling appointment has no county, address or travel charge. The optional web concern is patient-reported. Automatic matching prefers a language match among eligible available providers.
+
+Use /visits/request?profession=Counselling or send COUNSELLING to the local SMS or WhatsApp simulator. Reply SKIP to omit the concern or 1 for specialist support, then ENGLISH, KISWAHILI or ANY, then a future YYYY-MM-DD HH:mm in East Africa Time. Review the total and reply YES. When simulated payments are enabled, PAY requests a hold. A clinician can confirm only after the hold is verified. Staff phone intake does not support this service.
+
+URGENT interrupts a message draft and blocks PAY until a fresh request. The web urgent-help control replaces the form. These are explicit help routes and do not assess risk or monitor conversations. The configured Kenya emergency contacts follow the [National Police Service handbook](https://nationalpolice.go.ke/sites/default/files/2026-04/NPS%20Handbook_2025.pdf#page=22). Review Counselling__EmergencyGuidance with local clinical leadership before release.
+
+In Development, leaving the provider link blank creates a local invitation. The simulator checks that the appointment is confirmed and provides no audio or video. Web users find the link in My visits. The messaging worker checks conversation ownership and confirmation before delivering a generic invitation. The assigned clinician can record a further evaluation or a medication evaluation referral. Referral recording does not contact a prescriber.
+
+Set Counselling__FeeMinor in KES minor units and Counselling__SessionHost to the exact approved HTTPS host for provider-supplied links. The development price of KES 2,000 is synthetic. Production still requires approved clinical workflows, credential verification, private expiring meeting links from the approved service, secure messaging delivery and authorized payment infrastructure. No live services were used.
+
+## Virtual doctor consultation pricing, 2026-12-12
+
+Apply the DoctorConsultationPrices migration. An approved doctor can set fees on /clinician/offers. The current catalogue has one fixed one-hour doctor consultation and no admin pricing editor. The API stores KES minor units for each doctor and validates both enabled modes before saving. Virtual fees must be strictly below the home consultation fee before travel. A virtual-only doctor can leave the home fee blank. An invalid stored pair remains visible for correction and blocks new virtual requests.
+
+The PWA uses POST /api/visits/quote for automatic matching, selected doctors, favorites and Book again. The booking transaction checks the current quote and fee revision before saving the agreed components. Automatic doctor requests bind to the quoted doctor. The local WhatsApp simulator accepts DOCTOR for home or VIRTUAL at the profession prompt. A changed price requires another YES.
+
+Chrome and WhatsApp displayed KES 3,000 plus KES 500 travel for a KES 3,500 home total. Chrome required reconfirmation from KES 2,000 to KES 2,100. WhatsApp required reconfirmation from KES 2,100 to KES 2,200. SQL showed zero travel on both virtual requests and preserved the earlier web total. Chrome showed the new KES 2,200 quote from favorites and Book again. The simulator stopped at awaiting payment. No real transfers or messaging occurred.
+
+The .NET build, frontend production build and lint passed. The full SQL rerun passed 12 of 12 with zero skips, including concurrent fee updates, invalid stored rates and the payment snapshot. Existing Identity dependency warnings remain open.
+
+## Verified phone links (local development)
+
+The VerifiedPhoneLinks migration adds optional contact fields, verification records and conversation ownership for text bookings. Apply the migrations using the README setup before running the updated API against an existing development database.
+
+After configuring local SQL Server as described in the README, run `dotnet test mDaktari.slnx --filter FullyQualifiedName~VerifiedPhoneLinkTests`. The test uses synthetic messages and a simulated verification inbox. It checks that earlier guest visits stay separate, new SMS and WhatsApp bookings appear under the verified patient, and a different conversation cannot retrieve the booking. Unlinking invalidates a pending linked draft and preserves existing visits in the account.
+
+### Browser and simulator verification, 2026-12-12
+
+Used headless Chrome 158 with two isolated Playwright contexts, React through Vite, the Development API and the messaging worker. Applied migrations to local SQL Server database `MDaktariLinkQA1212`. Enabled simulated messaging and disabled payments. Registered synthetic patients through the API and seeded synthetic nurse availability in SQL for December 18 in Nairobi City. My visits previously omitted booking references. Added the reference to patient cards and verified the updated view.
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| Sign in, request code, verify and reload | Pass | Chrome displayed the verified number after reload. Only code retrieval used the development inbox API. |
+| SMS and WhatsApp requests | Pass | Sent YES through each simulator API. Chrome showed SMS `25bd4760-2041-467e-b2ca-55a02cdb1541` at 10:00 EAT and WhatsApp `aae1f03e-9bfa-4016-ae8e-5cd8b3cb6bd4` at 13:00 EAT. Both awaited clinician acceptance. SQL showed the same patient owner. |
+| Replay | Pass | Repeated SMS YES with the same inbound ID through the simulator. The reference stayed unchanged and Chrome showed exactly two cards. |
+| Second patient | Pass | Separate Chrome session showed empty history. Direct navigation used the visit API URLs because there is no individual React detail route. Authenticated HTTP checks returned 404 for both references versus 200 for the owner. |
+| Separate conversation | Pass | Simulator API only. Another SMS thread with the same number received no booking for the SMS reference. |
+| Unlink and reload | Pass | Chrome showed the linking form again and both original visits remained visible. |
+| Revoked lookup | Pass | Simulator API only. The original SMS thread retrieved its linked booking before unlinking and received no booking afterward. |
+| Guest booking | Pass | The same SMS thread submitted `f893237b-e855-4a3e-93c1-d49ed4fffd49` at 16:00 EAT. SQL confirmed a separate message owner. Chrome still showed only the original two cards. |
+
+The .NET build, frontend production build and lint passed. The first SQL run passed 10 of 11 with a CREATE DATABASE timeout. The full rerun with `Command Timeout=120` in the local connection string passed 11 of 11 with zero skips. Identity 10.0.12 NU1902 warnings, live messaging, live payments and nationwide readiness remain separate follow-ups. Phone linking does not authorize staff to disclose details to a caller.
+
 ## Phase 1
 
 The Development branch started with one commit and a README. The initial solution has an ASP.NET Core API, a worker project and a React TypeScript frontend. The API exposes a process health endpoint. At that checkpoint the worker was a scaffold. The React landing page introduces home visits and links to the SQL-backed county directory. County names and codes follow the First Schedule of the [Constitution of Kenya](https://kenyalaw.org/akn/ke/act/2010/constitution). Local visual tokens are provisional.

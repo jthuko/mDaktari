@@ -1,4 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { Prescriber } from './Prescriptions'
+import DoctorPricing from './DoctorPricing'
 import { api, inputData, useAction, useResource } from './account-api'
 import { localTime } from './visit-time'
 import { PaymentSummary, type Quote, type VisitPayment } from './SimulatedPayments'
@@ -9,9 +11,9 @@ import LocationFields, { type County, type ProfileResponse, type ServiceArea } f
 
 type Candidate = { id: string; name: string; isFavorite: boolean }
 type Slot = { id: string; countyCode: number; startsAt: string; timeZoneId: string }
-type Visit = Slot & VisitCompletion & { profession: string; town?: string; address?: string; recipientName?: string;
-  clinician?: { id: string; name: string }; payment?: VisitPayment | null; expectedPayoutMinor?: number | null; currency?: string | null }
-type Dashboard = { approved: boolean; slots: Slot[]; offers: Visit[]; assigned: Visit[] }
+type Visit = Slot & VisitCompletion & { profession: string; town?: string; address?: string; recipientName?: string; contactPhoneNumber?: string;
+  assessmentOf?: string; lowMood?: boolean; referral?: string; sessionLink?: string; isVirtual?: boolean; preferredClinicianId?: string; totalMinor?: number; sourceChannel?: string; clinician?: { id: string; name: string }; payment?: VisitPayment | null; expectedPayoutMinor?: number | null; currency?: string | null }
+type Dashboard = { counselling: boolean; approved: boolean; slots: Slot[]; offers: Visit[]; assigned: Visit[] }
 
 const labels: Record<string, string> = {
   Awaiting: 'Awaiting a clinician', Confirmed: 'Confirmed', Cancelled: 'Cancelled', NoMatch: 'No match',
@@ -61,6 +63,8 @@ export function ProfileForm() {
       <p>Sign-in email {record.email}</p>
       {!record.profile && <p>Complete your default location by choosing a country and county.</p>}
       <label>Display name<input name="displayName" defaultValue={record.profile?.displayName} maxLength={120} /></label>
+      <label>Phone number<input name="phoneNumber" type="tel" autoComplete="tel" maxLength={40}
+        defaultValue={record.profile?.phoneNumber} required /></label>
       <LocationFields initial={record.profile} />
       <button className="button" disabled={busy}>Save profile</button>
     </form>}
@@ -79,7 +83,14 @@ export function RequestVisit() {
   const linked = favorites?.find(clinician => clinician.id === linkedId)
   const [mode, setMode] = useState(linkedId ? 'Choose' : 'Automatic')
   const [selectedId, setSelectedId] = useState(linkedId)
-  const [profession, setProfession] = useState<string>()
+  const [profession, setProfession] = useState<string>(() => new URLSearchParams(location.search).get('profession') ?? '')
+  const [virtual, setVirtual] = useState(() => new URLSearchParams(location.search).get('virtual') === 'true')
+  const service = profession || (linked?.profession === 'Counsellor' ? 'Counselling' : linked?.profession) || 'Doctor'
+  const counselling = service === 'Counselling'
+  const isVirtual = counselling || (service === 'Doctor' && virtual)
+  const [sessionTime, setSessionTime] = useState('')
+  const [urgent, setUrgent] = useState(false)
+  const { data: help } = useResource<{ guidance: string }>('urgent-help')
   const [unavailable, setUnavailable] = useState(false)
   const [caregiver, setCaregiver] = useState(false)
   const [candidates, setCandidates] = useState<Candidate[]>()
@@ -95,8 +106,11 @@ export function RequestVisit() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     const data = inputData(event)
-    const search = { countryCode: data.countryCode, countyCode: Number(data.countyCode),
-      profession: data.profession, localStart: data.time }
+    if (urgent) return
+    setSessionTime(String(data.time))
+    const search = { countryCode: data.countryCode, countyCode: counselling ? 0 : Number(data.countyCode),
+      lowMood: counselling && data.reason === 'lowMood', language: counselling && data.language ? data.language : null,
+      profession: data.profession, localStart: data.time, isVirtual }
     void run(async () => {
       if (mode === 'Choose' && !candidates) {
         const matches = await api<Candidate[]>('visits/options', 'POST', search)
@@ -104,19 +118,26 @@ export function RequestVisit() {
         setUnavailable(Boolean(selectedId) && !matches.some(candidate => candidate.id === selectedId))
         return
       }
-      if (!quote) {
-        const result = await api<{ quote: Quote | null }>('visits/quote?profession=' + encodeURIComponent(String(search.profession)))
-        if (result.quote) { setQuote(result.quote); return }
+      const refreshPrice = async () => {
+        const result = await api<{ quote: Quote | null }>('visits/quote', 'POST', {
+          ...search, clinicianId: mode === 'Choose' ? selected?.id : null,
+        })
+        setQuote(result.quote ?? undefined)
+        return result.quote
       }
+      if (!quote && await refreshPrice()) return
       try {
         await api('visits', 'POST', {
-          ...search, requestKey: key, mode, town: data.town, address: data.address,
-          forSomeoneElse: caregiver, recipientName: data.recipientName,
+          ...search, assessmentOf: service === 'Doctor' && isVirtual ? new URLSearchParams(location.search).get('followUp') : null,
+          requestKey: key, mode, town: data.town, address: data.address,
+          forSomeoneElse: caregiver, recipientName: data.recipientName, contactPhoneNumber: data.contactPhoneNumber,
           authorizedCaregiver: data.authority === 'on', clinicianId: mode === 'Choose' ? selected?.id : null,
-          quotedTotalMinor: quote?.totalMinor, quotedCurrency: quote?.currency,
+          quotedRevision: quote?.revision, quotedTotalMinor: quote?.totalMinor, quotedCurrency: quote?.currency,
         })
       } catch (failure) {
-        reset()
+        setQuote(undefined)
+        if (failure instanceof Error && failure.message.includes('price changed')) await refreshPrice()
+        else reset()
         throw failure
       }
       location.assign('/visits')
@@ -124,11 +145,17 @@ export function RequestVisit() {
   }
 
   return <>
-    <h1>Request a home visit</h1>
-    <p>For non-emergency care. Your address and recipient details are shared with the assigned clinician after confirmation.</p>
+    <h1>{counselling ? 'Virtual Counselling' : isVirtual ? 'Request a virtual consultation' : 'Request a home visit'}</h1>
+    {counselling && <section>
+      <p>For immediate danger or risk of self-harm, seek urgent help now.</p>
+      <button className="button" type="button" disabled={busy} onClick={() => { reset(); setUrgent(true) }}>I need urgent help</button>
+      {urgent && <div role="alert"><p>{help?.guidance ?? 'In Kenya, call 999 or 112 for emergency help now.'}</p>
+        <p>No appointment or payment was started by this action.</p></div>}
+    </section>}
+    {!counselling && <p>For non-emergency care. Your {isVirtual ? 'contact number and recipient details' : 'address, contact number, and recipient details'} are shared with the assigned clinician after confirmation.</p>}
     {loadError && <p role="alert">{loadError}</p>}
     {!account && !loadError && <p role="status">Loading your default location…</p>}
-    {account && <form onSubmit={submit}>
+    {account && !urgent && <form onSubmit={submit}>
       <label>Requesting for<select value={caregiver ? 'other' : 'self'} onChange={event => setCaregiver(event.target.value === 'other')}>
         <option value="self">Myself</option><option value="other">Someone I care for</option>
       </select></label>
@@ -136,21 +163,39 @@ export function RequestVisit() {
         <label>Recipient name<input name="recipientName" required maxLength={160} /></label>
         <label className="check"><input name="authority" type="checkbox" required /> I have permission to request this visit.</label>
       </>}
+      {counselling ? <>
+        <label>Reason for booking (optional)<select name="reason" onChange={reset}>
+          <option value="">Prefer not to say</option><option value="lowMood">Depression or low mood</option>
+        </select></label>
+        <small>This is a concern you report, not a diagnosis. We use it to match you with an eligible provider.</small>
+        <label>Preferred language<select name="language" onChange={reset}>
+          <option value="">Any</option><option>English</option><option>Kiswahili</option>
+        </select></label>
+      </> : <>
       <LocationFields initial={account.profile} onChange={reset} onLocationChange={setSelectedArea} />
-      <label>Town or neighbourhood<input name="town" required maxLength={120} /></label>
-      <label>Visit address or landmark<textarea name="address" required maxLength={350} /></label>
-      <label>Profession<select name="profession" value={profession ?? linked?.profession ?? 'Doctor'}
-        onChange={event => { setProfession(event.target.value); reset() }}><option>Doctor</option><option>Nurse</option><option>Physiotherapist</option></select></label>
+      <label>Visit contact phone number<input name="contactPhoneNumber" type="tel" autoComplete="tel" maxLength={40}
+        defaultValue={account.profile?.phoneNumber} required aria-describedby="visit-contact-hint" /></label>
+      <small id="visit-contact-hint">Use a number the assigned clinician can call.</small></>}
+      {!isVirtual && <>
+        <label>Town or neighbourhood<input name="town" required maxLength={120} /></label>
+        <label>Visit address or landmark<textarea name="address" required maxLength={350} /></label>
+      </>}
+      <label>Service or profession<select name="profession" value={service}
+        onChange={event => { setProfession(event.target.value); setVirtual(false); reset() }}><option>Doctor</option><option>Nurse</option><option>Physiotherapist</option><option value="Counselling">Virtual Counselling</option></select></label>
+      {service === 'Doctor' && <label>Consultation type<select name="visitType" value={isVirtual ? 'virtual' : 'home'}
+        onChange={event => { setVirtual(event.target.value === 'virtual'); reset() }}>
+        <option value="home">Home visit</option><option value="virtual">Virtual consultation</option>
+      </select></label>}
       <div>
         <label>Preferred date and time (local time)<input name="time" type="datetime-local" aria-describedby="visit-time-zone" required onChange={reset} /></label>
-        <TimeZoneHint id="visit-time-zone" area={area} />
+        {counselling ? <small id="visit-time-zone">East Africa Time (UTC+3)</small> : <TimeZoneHint id="visit-time-zone" area={area} />}
       </div>
       <fieldset>
         <legend>Clinician preference</legend>
         <label className="check"><input type="radio" name="mode" checked={mode === 'Automatic'} onChange={() => { setMode('Automatic'); reset() }} /> Find a clinician for me</label>
         <label className="check"><input type="radio" name="mode" checked={mode === 'Choose'} onChange={() => { setMode('Choose'); reset() }} /> Choose a clinician</label>
       </fieldset>
-      <p>Matches use county service coverage and availability for your selected time.</p>
+      <p>{counselling ? 'Matching uses verified credentials, language preference and availability. No home visit or travel fee applies.' : 'Matches use county service coverage and availability for your selected time.'}</p>
       {mode === 'Choose' && linked && !candidates && <p>Selected clinician <strong>{linked.name}</strong>. Choose a location and time, then check their availability.</p>}
       {mode === 'Choose' && unavailable &&
         <p role="status">{linked?.id === selectedId ? linked.name : 'The selected clinician'} is unavailable for this visit.
@@ -167,9 +212,10 @@ export function RequestVisit() {
               <FavoriteToggle clinician={candidate} saved={candidate.isFavorite} onChange={saved => updateFavorite(candidate.id, saved)} />
             </div>)}
           </fieldset>
-          : <p role="status">No eligible clinicians at this time. Choose another time or county.</p>)}
-      {quote && <p role="status"><strong>Simulated payment</strong> · Total {money(quote.totalMinor, quote.currency)}.
-        {' '}You can place the simulated hold from My visits.</p>}
+          : <p role="status">No eligible clinicians at this time. Try a different time.</p>)}
+      {quote && <p role="status">{counselling && <>Session {sessionTime.replace('T', ' ')} EAT<br /></>}Consultation {money(quote.consultationMinor ?? quote.totalMinor, 'KES')}
+        {!isVirtual && <> · Travel {money(quote.travelMinor ?? 0, 'KES')}</>}
+        <br /><strong>Total {money(quote.totalMinor, 'KES')}</strong></p>}
       {(mode === 'Automatic' || Boolean(selected)) && <button className="button" disabled={busy}>
         {quote ? 'Agree to total and request visit' : 'Continue with visit request'}
       </button>}
@@ -181,10 +227,15 @@ export function RequestVisit() {
 
 function Details({ visit, counties }: { visit: Visit; counties?: County[] }) {
   return <>
-    <h3>{visit.profession} · {counties?.find(county => county.code === visit.countyCode)?.name ?? 'Kenya'}</h3>
+    <h3>{visit.isVirtual && 'Virtual '}{visit.profession}{visit.profession !== 'Counselling' && ' · ' + (counties?.find(county => county.code === visit.countyCode)?.name ?? 'Kenya')}</h3>
     <p><time dateTime={visit.startsAt}>{localTime(visit.startsAt, visit.timeZoneId)}</time></p>
     {visit.status && <p><strong>{labels[visit.status]}</strong></p>}
+    {visit.sessionLink && <p><a className="button" referrerPolicy="no-referrer" href={visit.sessionLink}>Join private session</a></p>}
+    {visit.assessmentOf && <p>Separate visit for medication assessment</p>}
+    {visit.referral && <p>{visit.referral === 'PrescriberEvaluation' ? 'Referral for medication assessment' :
+      visit.referral === 'InPerson' ? 'In-person referral for an exam or tests' : visit.referral === 'FollowUp' ? 'Follow-up requested' : 'Referral for further evaluation'}</p>}
     {visit.town && <p>{visit.town} · {visit.address}</p>}
+    {visit.contactPhoneNumber && <p>Visit contact <a href={'tel:' + visit.contactPhoneNumber}>{visit.contactPhoneNumber}</a></p>}
     {visit.recipientName && <p>Requested for {visit.recipientName}</p>}
   </>
 }
@@ -202,6 +253,7 @@ export function MyVisits() {
   }
   return <>
     <h1>My visits</h1>
+    <p><a href="/orders">My prescriptions</a></p>
     <div className="hero-actions"><a className="button" href="/visits/request">Request a home visit</a>
       <a href="/visits/favorites">Favorite clinicians</a>
       <button className="text-button" onClick={() => refresh()} disabled={busy}>Refresh visits</button></div>
@@ -211,12 +263,22 @@ export function MyVisits() {
     {visits?.length === 0 && <p>You have no visits yet.</p>}
     {visits?.map(visit => <article className="review-card" key={visit.id}>
       <Details visit={visit} counties={counties} />
+      {visit.referral === 'PrescriberEvaluation' && <p>
+        <a href={'/visits/request?profession=Doctor&virtual=true&followUp=' + visit.id}>Request a separate doctor assessment</a>
+      </p>}
+      {visit.totalMinor != null && <p>Agreed total {money(visit.totalMinor, 'KES')}</p>}
+      <a href={'/visits/request?' + new URLSearchParams({
+        profession: visit.profession, virtual: String(!!visit.isVirtual),
+        clinician: visit.clinician?.id ?? visit.preferredClinicianId ?? '',
+      })}>Book again</a>
+      <p>Booking reference <bdi>{visit.id}</bdi></p>
       {visit.payment && <PaymentSummary payment={visit.payment} />}
       {visit.payment?.state === 'Quoted' && visit.payment.pendingOperationId && <p role="status">Simulated hold requested. Refresh visits to check its status.</p>}
       {visit.payment?.state === 'Quoted' && !visit.payment.pendingOperationId && visit.status === 'Awaiting' &&
         <button className="button" onClick={() => refresh(visit.id, 'hold')} disabled={busy}>
           Place simulated hold for {money(visit.payment.quote.totalMinor, visit.payment.quote.currency)}
         </button>}
+      {(visit.sourceChannel === 'SMS' || visit.sourceChannel === 'WhatsApp') && <p>Requested by {visit.sourceChannel}</p>}
       {visit.clinician && <p>Clinician {visit.clinician.name}</p>}
       {visit.clinician && favorites && new Date(visit.startsAt).getTime() <= Date.now() &&
         <FavoriteToggle clinician={visit.clinician} saved={favorites.some(row => row.id === visit.clinician?.id)}
@@ -245,6 +307,7 @@ export function ClinicianOffers() {
   }
   return <>
     <h1>Clinician offers</h1>
+    <DoctorPricing />
     <p><a href="/clinician/application">Clinician verification application</a></p>
     {(error || loadError) && <p role="alert">{error || loadError}</p>}
     {!dashboard && !loadError && <p role="status">Loading your dashboard…</p>}
@@ -253,19 +316,20 @@ export function ClinicianOffers() {
       {dashboard.approved ? <form onSubmit={event => {
         const data = inputData(event)
         refresh(() => api(path + '/availability', 'POST', {
-          countryCode: data.countryCode, countyCode: Number(data.countyCode), localStart: data.time,
+          counselling: dashboard.counselling, countryCode: data.countryCode, countyCode: dashboard.counselling ? 0 : Number(data.countyCode), localStart: data.time,
         }))
       }}>
+        {dashboard.counselling ? <p>Publish a one-hour virtual session.</p> : <>
         <p>Add a one-hour opening in a county you serve. This is separate from your account location.</p>
-        <LocationFields label="Service county" onLocationChange={setServiceArea} />
+        <LocationFields label="Service county" onLocationChange={setServiceArea} /></>}
         <div>
           <label>Available date and time (local time)<input name="time" type="datetime-local" aria-describedby="availability-time-zone" required /></label>
-          <TimeZoneHint id="availability-time-zone" area={serviceArea} />
+          {dashboard.counselling ? <small id="availability-time-zone">East Africa Time (UTC+3)</small> : <TimeZoneHint id="availability-time-zone" area={serviceArea} />}
         </div>
         <button className="button" disabled={busy}>Add availability</button>
       </form> : <p>Staff approval is required before you can receive offers or publish availability.</p>}
       {dashboard.slots.length > 0 && <ul>{dashboard.slots.map(slot => <li key={slot.id}>
-        {counties?.find(county => county.code === slot.countyCode)?.name} · {localTime(slot.startsAt, slot.timeZoneId)}
+        {slot.countyCode == null ? 'Virtual' : counties?.find(county => county.code === slot.countyCode)?.name} · {localTime(slot.startsAt, slot.timeZoneId)}
         <button className="text-button" disabled={busy} onClick={() => refresh(() => api(path + '/availability/' + slot.id, 'DELETE'))}>Remove availability</button>
       </li>)}</ul>}
       <h2>Open offers</h2>
@@ -275,7 +339,13 @@ export function ClinicianOffers() {
         <Details visit={visit} counties={counties} />
         {visit.expectedPayoutMinor != null && visit.currency && <p><strong>Simulated payment</strong> · Expected payout {money(visit.expectedPayoutMinor, visit.currency)}</p>}
         <div className="hero-actions">
-          <button className="button" disabled={busy} onClick={() => refresh(() => api(path + '/' + visit.id + '/accept', 'POST'))}>Accept offer</button>
+          {visit.profession === 'Counselling' ? <form onSubmit={event => {
+            const data = inputData(event)
+            refresh(() => api(path + '/' + visit.id + '/session', 'POST', data))
+          }}>
+            <label>Private session URL (leave blank for local simulation)<input name="link" type="url" maxLength={360} /></label>
+            <button className="button" disabled={busy}>Confirm virtual session</button>
+          </form> : <button className="button" disabled={busy} onClick={() => refresh(() => api(path + '/' + visit.id + '/accept', 'POST'))}>Accept offer</button>}
           <button className="text-button" disabled={busy} onClick={() => refresh(() => api(path + '/' + visit.id + '/decline', 'POST'))}>Decline offer</button>
         </div>
       </article>)}
@@ -284,6 +354,21 @@ export function ClinicianOffers() {
       {dashboard.assigned.map(visit => <article className="review-card" key={visit.id}>
         <Details visit={visit} counties={counties} />
         {visit.payment && <p><strong>Simulated payment</strong> · Clinician payout {money(visit.payment.quote.clinicianMinor, visit.payment.quote.currency)}</p>}
+        {visit.isVirtual && <>
+          {visit.lowMood && <p>Patient-reported concern: Depression or low mood</p>}
+          {!visit.referral && (visit.status === 'Confirmed' || visit.status === 'Completed') && <form onSubmit={event => {
+            const data = inputData(event)
+            refresh(() => api(path + '/' + visit.id + '/referral', 'POST', data))
+          }}>
+            <label>Referral<select name="kind"><option value="Evaluation">Further evaluation</option>
+              <option value="InPerson">In-person examination or tests</option>
+              <option value="FollowUp">Follow-up</option>
+              <option value="PrescriberEvaluation">Medication evaluation by a qualified prescriber</option></select></label>
+            <button className="button" disabled={busy}>Record referral</button>
+          </form>}
+        </>}
+        {visit.isVirtual && visit.profession === 'Doctor' && (visit.status === 'Confirmed' || visit.status === 'Completed') &&
+          new Date(visit.startsAt).getTime() <= Date.now() && <Prescriber visitId={visit.id} />}
         <CompletionActions visit={visit} side="clinician" refresh={async () => setData(await api<Dashboard>(path))} />
       </article>)}
     </>}

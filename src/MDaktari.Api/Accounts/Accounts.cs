@@ -1,7 +1,8 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Identity;
 using MDaktari.Api.Coverage;
+using Microsoft.EntityFrameworkCore;
 
 namespace MDaktari.Api.Accounts;
 
@@ -26,7 +27,7 @@ public static class Accounts
         {
             signedIn = http.User.Identity?.IsAuthenticated == true,
             email = http.User.Identity?.Name,
-            role = new[] { Staff, Clinician, Patient }.FirstOrDefault(http.User.IsInRole),
+            role = new[] { Staff, Clinician, Patient, "Pharmacy" }.FirstOrDefault(http.User.IsInRole),
             mfa = http.User.HasClaim("amr", "mfa")
         }));
 
@@ -41,6 +42,9 @@ public static class Accounts
             if (!await ProfileEndpoints.ValidLocation(db, input.CountryCode, input.CountyCode))
                 return Results.BadRequest(new { error = "Choose Kenya and a valid county." });
 
+            var phoneNumber = ContactPhone.Normalize(input.PhoneNumber);
+            if (phoneNumber is null) return Results.BadRequest(new { error = ContactPhone.InvalidMessage });
+
             // Roles are seeded by migration. Keep account creation and membership atomic.
             await using var transaction = await db.Database.BeginTransactionAsync();
             if (!await roles.RoleExistsAsync(input.Role)) return Results.StatusCode(503);
@@ -49,7 +53,7 @@ public static class Accounts
             if (!created.Succeeded) return IdentityError(created);
             var assigned = await users.AddToRoleAsync(user, input.Role);
             if (!assigned.Succeeded) return IdentityError(assigned);
-            db.Profiles.Add(new AccountProfile { UserId = user.Id, CountryCode = "KE", CountyCode = input.CountyCode });
+            db.Profiles.Add(new AccountProfile { UserId = user.Id, CountryCode = "KE", CountyCode = input.CountyCode, PhoneNumber = phoneNumber });
             await db.SaveChangesAsync();
             await transaction.CommitAsync();
             return Results.Ok();
@@ -127,6 +131,28 @@ public static class Accounts
         });
     }
 
+    public static async Task ProvisionPharmacyAsync(IServiceProvider services, IConfiguration config)
+    {
+        var email = config["DemoPickup:Email"]?.Trim();
+        var password = config["DemoPickup:Password"];
+        var pharmacy = config["DemoPickup:PharmacyId"];
+        var db = services.GetRequiredService<CoverageContext>();
+        if (email is null || !email.EndsWith("@example.test", StringComparison.OrdinalIgnoreCase) ||
+            !new EmailAddressAttribute().IsValid(email) || string.IsNullOrEmpty(password) ||
+            pharmacy is not ("SIM-A" or "SIM-B") ||
+            !await db.Set<Visits.PickupPharmacy>().AnyAsync(p => p.Id == pharmacy && p.Active))
+            throw new InvalidOperationException("Set DemoPickup__Email (@example.test), DemoPickup__Password and DemoPickup__PharmacyId.");
+        var users = services.GetRequiredService<UserManager<IdentityUser>>();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var user = new IdentityUser { UserName = email, Email = email };
+        RequireSuccess(await users.CreateAsync(user, password));
+        RequireSuccess(await users.AddClaimAsync(user, new System.Security.Claims.Claim(
+            System.Security.Claims.ClaimTypes.Role, "Pharmacy")));
+        db.Add(new Visits.PharmacySeat(user.Id, pharmacy, "SIM-STAFF-" + Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow.AddDays(30)));
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
+    }
+
     public static async Task ProvisionStaffAsync(IServiceProvider services, IConfiguration config)
     {
         var email = config["MDaktariStaff:Email"]?.Trim();
@@ -154,7 +180,8 @@ public static class Accounts
             throw new InvalidOperationException(string.Join(", ", result.Errors.Select(error => error.Code)));
     }
 
-    public sealed record Registration(string? Email, string? Password, string? Role, string? CountryCode, int CountyCode);
+    public sealed record Registration(string? Email, string? Password, string? Role, string? CountryCode, int CountyCode, string? PhoneNumber);
     public sealed record Credentials(string? Email, string? Password);
     public sealed record Factor(string? Code, bool Recovery = false);
 }
+

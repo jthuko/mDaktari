@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Net;
 using MDaktari.Api.Coverage;
 using MDaktari.Api.Visits;
@@ -95,7 +95,7 @@ public sealed partial class CountyDirectoryTests
             {
                 var email = name + "@example.test";
                 await AssertCode(client, "account/register", HttpStatusCode.OK,
-                    new { email, password, role, countryCode = "KE", countyCode = 47 });
+                    new { email, password, role, countryCode = "KE", countyCode = 47, phoneNumber = "0712345678" });
                 await AssertCode(client, "account/login", HttpStatusCode.OK, new { email, password });
             }
 
@@ -118,7 +118,7 @@ public sealed partial class CountyDirectoryTests
             object Booking(string localStart, int countyCode = 47, string profession = "Nurse") => new
             {
                 requestKey = Guid.NewGuid(), countryCode = "KE", countyCode, profession, localStart,
-                town = "Synthetic town", address = "Synthetic address", mode = "Choose", clinicianId = favoriteId
+                town = "Synthetic town", address = "Synthetic address", contactPhoneNumber = "0712345678", mode = "Choose", clinicianId = favoriteId
             };
 
             async Task<Guid> Book(string localStart)

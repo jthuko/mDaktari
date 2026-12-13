@@ -1,4 +1,4 @@
-﻿using System.Security.Claims;
+using System.Security.Claims;
 using MDaktari.Api.Coverage;
 using Microsoft.EntityFrameworkCore;
 using AccountRoles = MDaktari.Api.Accounts.Accounts;
@@ -33,7 +33,7 @@ public static class ClinicianEndpoints
 
     private static async Task<IResult> SubmitAsync(ApplicationInput input, ClaimsPrincipal user, CoverageContext db, CancellationToken ct)
     {
-        if (input.Category is not ("Doctor" or "Nurse" or "Physiotherapist") ||
+        if (input.Category is not ("Doctor" or "Nurse" or "Physiotherapist" or "Counsellor") ||
             !Valid(input.LegalName, 160) || !Valid(input.Regulator, 120) || !Valid(input.LicenseNumber, 100) ||
             input.SupportingInformation?.Length > 2000 ||
             !await db.Counties.AnyAsync(county => county.Code == input.CountyCode, ct))
@@ -62,7 +62,11 @@ public static class ClinicianEndpoints
             application.LegalName = input.LegalName!.Trim();
             application.Regulator = input.Regulator!.Trim();
             application.LicenseNumber = input.LicenseNumber!.Trim();
-            if (application.Status != "Approved" || credentialsChanged) application.Status = Submitted;
+            if (application.Status != "Approved" || credentialsChanged)
+            {
+                application.Status = Submitted;
+                application.VirtualPrescribingUntil = null;
+            }
         }
 
         application.CountyCode = input.CountyCode;
@@ -87,6 +91,15 @@ public static class ClinicianEndpoints
         if (application.Status != Submitted || input.Version != Convert.ToBase64String(application.Version))
             return Results.Conflict(new { error = "The application changed. Reload the queue before deciding." });
 
+        if (input.SessionLanguage is not (null or "" or "English" or "Kiswahili" or "Both"))
+            return Results.BadRequest();
+        if (input.VirtualPrescribingUntil is { } until &&
+            (application.Category != "Doctor" || input.Decision != "Approved" || until <= DateTimeOffset.UtcNow))
+            return Results.BadRequest(new { error = "Only an approved doctor can receive a current virtual prescribing grant." });
+        application.VirtualPrescribingUntil = input.VirtualPrescribingUntil;
+        var counselling = application.Category == "Counsellor" && input.Decision == "Approved";
+        application.DepressionCareVerified = counselling && input.DepressionCareVerified;
+        application.SessionLanguage = counselling ? input.SessionLanguage : null;
         application.Status = input.Decision;
         application.UpdatedAt = DateTimeOffset.UtcNow;
         application.Decisions.Add(new ReviewDecision
@@ -102,7 +115,7 @@ public static class ClinicianEndpoints
     private static object View(ClinicianApplication row) => new
     {
         row.Id, row.LegalName, row.Category, row.Regulator, row.LicenseNumber, row.CountyCode,
-        row.SupportingInformation, row.Status, row.UpdatedAt, row.Version,
+        row.VirtualPrescribingUntil, row.DepressionCareVerified, row.SessionLanguage, row.SupportingInformation, row.Status, row.UpdatedAt, row.Version,
         verified = row.Status == "Approved",
         decisions = row.Decisions.OrderByDescending(decision => decision.Id).Select(decision => new
         {
@@ -114,5 +127,6 @@ public static class ClinicianEndpoints
 
     public sealed record ApplicationInput(string? LegalName, string? Category, string? Regulator,
         string? LicenseNumber, int CountyCode, string? SupportingInformation, string? Version);
-    public sealed record ReviewInput(string? Decision, string? Reason, string? Version);
+    public sealed record ReviewInput(string? Decision, string? Reason, string? Version,
+        bool DepressionCareVerified = false, string? SessionLanguage = null, DateTimeOffset? VirtualPrescribingUntil = null);
 }

@@ -108,7 +108,7 @@ public sealed partial class CountyDirectoryTests
 
         async Task RegisterAndSignIn(HttpClient client, string email, string role)
         {
-            using var registered = await Mutate(client, "account/register", new { email, password, role, countryCode = "KE", countyCode = 47 });
+            using var registered = await Mutate(client, "account/register", new { email, password, role, countryCode = "KE", countyCode = 47, phoneNumber = "0712345678" });
             Assert.Equal(HttpStatusCode.OK, registered.StatusCode);
             await SignIn(client, email, false);
         }
@@ -163,3 +163,4 @@ public sealed partial class CountyDirectoryTests
         return (number % 1_000_000).ToString("D6");
     }
 }
+

@@ -79,10 +79,23 @@ public sealed partial class CountyDirectoryTests
                 new { countryCode = "KE", countyCode = 34, profession = "Nurse", localStart = Local(time) + "-06:00" }))
                 Assert.Equal(HttpStatusCode.BadRequest, offsetInput.StatusCode);
 
+            using (var profile = await patient.GetAsync("/api/account/profile"))
+                Assert.Equal("+254712345678", (await Json(profile)).GetProperty("profile").GetProperty("phoneNumber").GetString());
+            using (var invalidPhone = await Mutate(patient, "account/profile",
+                new { countryCode = "KE", countyCode = 47, phoneNumber = "bad number" }, HttpMethod.Put))
+                Assert.Equal(HttpStatusCode.BadRequest, invalidPhone.StatusCode);
+            using (var missingContact = await Mutate(patient, "visits", new
+            {
+                requestKey = Guid.NewGuid(), countryCode = "KE", countyCode = 34, profession = "Nurse",
+                localStart = Local(time), town = "Synthetic town", address = "Synthetic address", mode = "Automatic"
+            }))
+                Assert.Equal(HttpStatusCode.BadRequest, missingContact.StatusCode);
+
             var key = Guid.NewGuid();
             var requested = await Request(patient, key, time);
             var id = requested.GetProperty("id").GetGuid();
             Assert.Equal("Awaiting", requested.GetProperty("status").GetString());
+            Assert.Equal("+254722345678", requested.GetProperty("contactPhoneNumber").GetString());
             Assert.Equal(34, requested.GetProperty("countyCode").GetInt32());
             Assert.Equal("Africa/Nairobi", requested.GetProperty("timeZoneId").GetString());
             Assert.Equal(time, requested.GetProperty("startsAt").GetDateTimeOffset());
@@ -98,6 +111,7 @@ public sealed partial class CountyDirectoryTests
                 Assert.Equal(time, offer.GetProperty("startsAt").GetDateTimeOffset());
                 Assert.False(offer.TryGetProperty("address", out _));
                 Assert.False(offer.TryGetProperty("recipientName", out _));
+                Assert.False(offer.TryGetProperty("contactPhoneNumber", out _));
             }
 
             var direct = await Request(patient, Guid.NewGuid(), overlap, firstUser.Id, caregiver: true);
@@ -114,6 +128,7 @@ public sealed partial class CountyDirectoryTests
                 var result = await Json(confirmed);
                 Assert.Equal("Confirmed", result.GetProperty("status").GetString());
                 Assert.Equal("Synthetic address", result.GetProperty("address").GetString());
+                Assert.Equal("+254722345678", result.GetProperty("contactPhoneNumber").GetString());
             }
             using (var conflict = await Mutate(first, $"clinician/visits/{id}/accept"))
                 Assert.False(conflict.IsSuccessStatusCode);
@@ -165,7 +180,7 @@ public sealed partial class CountyDirectoryTests
             async Task Register(HttpClient client, string name, string role)
             {
                 using var registered = await Mutate(client, "account/register",
-                    new { email = name + "@example.test", password, role, countryCode = "KE", countyCode = 47 });
+                    new { email = name + "@example.test", password, role, countryCode = "KE", countyCode = 47, phoneNumber = "0712345678" });
                 Assert.Equal(HttpStatusCode.OK, registered.StatusCode);
                 using var loggedIn = await Mutate(client, "account/login", new { email = name + "@example.test", password });
                 Assert.Equal(HttpStatusCode.OK, loggedIn.StatusCode);
@@ -189,7 +204,7 @@ public sealed partial class CountyDirectoryTests
                 string? clinicianId = null, bool caregiver = false)
             {
                 using var result = await Mutate(client, "visits",
-                    new { requestKey, countryCode = "KE", countyCode = 34, profession = "Nurse", localStart = Local(startsAt),
+                    new { requestKey, countryCode = "KE", countyCode = 34, profession = "Nurse", contactPhoneNumber = "0722 345 678", localStart = Local(startsAt),
                         town = "Synthetic town", address = "Synthetic address", forSomeoneElse = caregiver,
                         authorizedCaregiver = caregiver, recipientName = caregiver ? "Synthetic recipient" : null,
                         mode = clinicianId is null ? "Automatic" : "Choose", clinicianId });
@@ -208,7 +223,7 @@ public sealed partial class CountyDirectoryTests
             using var read = await patient.GetAsync("/api/account/profile");
             Assert.Equal(JsonValueKind.Null, (await Json(read)).GetProperty("profile").ValueKind);
             using var saved = await Mutate(patient, "account/profile",
-                new { countryCode = "KE", countyCode = 47, displayName = "Legacy patient" }, HttpMethod.Put);
+                new { countryCode = "KE", countyCode = 47, displayName = "Legacy patient", phoneNumber = "0712345678" }, HttpMethod.Put);
             Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
             using var updated = await patient.GetAsync("/api/account/profile");
             Assert.Equal(47, (await Json(updated)).GetProperty("profile").GetProperty("countyCode").GetInt32());

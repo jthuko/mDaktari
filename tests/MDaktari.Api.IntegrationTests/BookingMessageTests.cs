@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using MDaktari.Api.Coverage;
@@ -31,7 +31,7 @@ public sealed partial class CountyDirectoryTests
             const string email = "message-clinician@example.test";
             const string password = "SyntheticMessage!2034";
             await AssertCode(clinician, "account/register", HttpStatusCode.OK,
-                new { email, password, role = "Clinician", countryCode = "KE", countyCode = 47 });
+                new { email, password, role = "Clinician", countryCode = "KE", countyCode = 47, phoneNumber = "0712345678" });
             await AssertCode(clinician, "account/login", HttpStatusCode.OK, new { email, password });
             using var application = await Mutate(clinician, "clinician/application", new
             {
