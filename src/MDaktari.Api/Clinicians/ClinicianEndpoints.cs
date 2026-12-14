@@ -33,7 +33,7 @@ public static class ClinicianEndpoints
 
     private static async Task<IResult> SubmitAsync(ApplicationInput input, ClaimsPrincipal user, CoverageContext db, CancellationToken ct)
     {
-        if (input.Category is not ("Doctor" or "Nurse" or "Physiotherapist" or "Counsellor") ||
+        if (input.Category is not ("Doctor" or "Nurse" or "Physiotherapist" or "Counsellor" or "Caregiver") ||
             !Valid(input.LegalName, 160) || !Valid(input.Regulator, 120) || !Valid(input.LicenseNumber, 100) ||
             input.SupportingInformation?.Length > 2000 ||
             !await db.Counties.AnyAsync(county => county.Code == input.CountyCode, ct))

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { api, useAction, inputData } from './account-api'
+import { bookingLink } from './booking-links'
 import LocationFields, { type ProfileResponse } from './LocationFields'
 import DisputeQueue from './DisputeQueue'
 import StaffPayments from './SimulatedPayments'
@@ -21,7 +22,7 @@ type Application = {
 async function goToAccount() {
   const session = await api<Session>('account/session')
   if (session.role === 'Patient' && new URLSearchParams(location.search).get('next') === 'request') {
-    location.assign('/visits/request')
+    location.assign(bookingLink('/visits/request'))
     return
   }
   location.assign(session.role === 'Staff' ? (session.mfa ? '/staff/reviews' : '/staff/mfa')
@@ -42,7 +43,7 @@ function AccountForm({ register }: { register: boolean }) {
             await goToAccount()
           } else if (register) {
             await api('account/register', 'POST', { ...data, countyCode: Number(data.countyCode) })
-            location.assign(new URLSearchParams(location.search).get('next') === 'request' ? '/sign-in?next=request' : '/sign-in')
+            location.assign(new URLSearchParams(location.search).get('next') === 'request' ? bookingLink('/sign-in') : '/sign-in')
           } else {
             const result = await api<{ challenge: boolean }>('account/login', 'POST', data)
             if (result.challenge) setChallenge(true)
@@ -66,7 +67,7 @@ function AccountForm({ register }: { register: boolean }) {
         <button className="button" disabled={busy}>{register ? 'Register' : challenge ? 'Verify sign-in' : 'Sign in'}</button>
       </form>
       {error && <p role="alert">{error}</p>}
-      <p>{register ? <a href={new URLSearchParams(location.search).get('next') === 'request' ? '/sign-in?next=request' : '/sign-in'}>Already registered? Sign in</a> : !challenge && <a href={new URLSearchParams(location.search).get('next') === 'request' ? '/register?next=request' : '/register'}>Create an account</a>}</p>
+      <p>{register ? <a href={new URLSearchParams(location.search).get('next') === 'request' ? bookingLink('/sign-in') : '/sign-in'}>Already registered? Sign in</a> : !challenge && <a href={new URLSearchParams(location.search).get('next') === 'request' ? bookingLink('/register') : '/register'}>Create an account</a>}</p>
     </>
   )
 }
@@ -146,7 +147,7 @@ function ClinicianForm() {
     }}>
       <label>Legal name<input name="legalName" maxLength={160} defaultValue={application?.legalName} required /></label>
       <label>Professional category<select name="category" defaultValue={application?.category} required>
-        <option>Doctor</option><option>Nurse</option><option>Physiotherapist</option><option>Counsellor</option>
+        <option>Doctor</option><option>Nurse</option><option>Physiotherapist</option><option>Caregiver</option><option>Counsellor</option>
       </select></label>
       <label>Licensing regulator<input name="regulator" maxLength={120} defaultValue={application?.regulator} required /></label>
       <label>Registration or license number<input name="licenseNumber" maxLength={100} defaultValue={application?.licenseNumber} required /></label>
@@ -231,7 +232,7 @@ export default function AccountPage({ path, session, sessionError }: {
   else if (sessionError) content = <p role="alert">Unable to check your session. Reload to try again.</p>
   else if (!session) content = <p role="status">Checking your session…</p>
   else if (!session.signedIn && path === '/visits/request') content =
-    <p><a className="button" href="/sign-in?next=request">Sign in to request a home visit</a></p>
+    <p><a className="button" href={bookingLink('/sign-in')}>Sign in to request an appointment</a></p>
   else if (!session.signedIn) content = <p><a href="/sign-in">Sign in</a> to continue.</p>
   else if (path === '/orders' && session.role === 'Patient') content = <Orders />
   else if (path === '/pickup' && session.role === 'Pharmacy') content = <Orders pharmacy />

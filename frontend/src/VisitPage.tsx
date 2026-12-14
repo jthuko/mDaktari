@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import type { BookingServices } from './booking-links'
 import { Prescriber } from './Prescriptions'
 import DoctorPricing from './DoctorPricing'
 import { api, inputData, useAction, useResource } from './account-api'
@@ -83,11 +84,21 @@ export function RequestVisit() {
   const linked = favorites?.find(clinician => clinician.id === linkedId)
   const [mode, setMode] = useState(linkedId ? 'Choose' : 'Automatic')
   const [selectedId, setSelectedId] = useState(linkedId)
+  const { data: services, error: serviceError } = useResource<BookingServices>('booking-services')
   const [profession, setProfession] = useState<string>(() => new URLSearchParams(location.search).get('profession') ?? '')
   const [virtual, setVirtual] = useState(() => new URLSearchParams(location.search).get('virtual') === 'true')
   const service = profession || (linked?.profession === 'Counsellor' ? 'Counselling' : linked?.profession) || 'Doctor'
   const counselling = service === 'Counselling'
   const isVirtual = counselling || (service === 'Doctor' && virtual)
+  const support = service === 'Caregiver' || service === 'Elderly care'
+  const enabled = counselling ? services?.counselling : isVirtual ? services?.telemedicine : support ? services?.caregiver
+    : ['Doctor', 'Nurse', 'Physiotherapist'].includes(service)
+  function changeService(next: string) {
+    setProfession(next)
+    setVirtual(false)
+    setSelectedId('')
+    reset()
+  }
   const [sessionTime, setSessionTime] = useState('')
   const [urgent, setUrgent] = useState(false)
   const { data: help } = useResource<{ guidance: string }>('urgent-help')
@@ -106,12 +117,19 @@ export function RequestVisit() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     const data = inputData(event)
-    if (urgent) return
+    if (urgent || !enabled) return
     setSessionTime(String(data.time))
-    const search = { countryCode: data.countryCode, countyCode: counselling ? 0 : Number(data.countyCode),
+    const search = { countryCode: isVirtual ? 'KE' : data.countryCode, countyCode: isVirtual ? 0 : Number(data.countyCode),
       lowMood: counselling && data.reason === 'lowMood', language: counselling && data.language ? data.language : null,
       profession: data.profession, localStart: data.time, isVirtual }
     void run(async () => {
+      if (mode === 'Automatic') {
+        const matches = await api<Candidate[]>('visits/options', 'POST', search)
+        if (!matches.length) {
+          reset()
+          throw new Error('No eligible providers at this time. Try another appointment time.')
+        }
+      }
       if (mode === 'Choose' && !candidates) {
         const matches = await api<Candidate[]>('visits/options', 'POST', search)
         setCandidates(matches)
@@ -155,7 +173,9 @@ export function RequestVisit() {
     {!counselling && <p>For non-emergency care. Your {isVirtual ? 'contact number and recipient details' : 'address, contact number, and recipient details'} are shared with the assigned clinician after confirmation.</p>}
     {loadError && <p role="alert">{loadError}</p>}
     {!account && !loadError && <p role="status">Loading your default location…</p>}
-    {account && !urgent && <form onSubmit={submit}>
+    {serviceError && <p role="alert">{serviceError}</p>}
+    {services && !enabled && <p role="alert">This service is unavailable. <a href="/visits/request">Choose a home visit</a></p>}
+    {account && enabled && !urgent && <form onSubmit={submit}>
       <label>Requesting for<select value={caregiver ? 'other' : 'self'} onChange={event => setCaregiver(event.target.value === 'other')}>
         <option value="self">Myself</option><option value="other">Someone I care for</option>
       </select></label>
@@ -172,7 +192,7 @@ export function RequestVisit() {
           <option value="">Any</option><option>English</option><option>Kiswahili</option>
         </select></label>
       </> : <>
-      <LocationFields initial={account.profile} onChange={reset} onLocationChange={setSelectedArea} />
+      {!isVirtual && <LocationFields initial={account.profile} onChange={reset} onLocationChange={setSelectedArea} />}
       <label>Visit contact phone number<input name="contactPhoneNumber" type="tel" autoComplete="tel" maxLength={40}
         defaultValue={account.profile?.phoneNumber} required aria-describedby="visit-contact-hint" /></label>
       <small id="visit-contact-hint">Use a number the assigned clinician can call.</small></>}
@@ -181,21 +201,34 @@ export function RequestVisit() {
         <label>Visit address or landmark<textarea name="address" required maxLength={350} /></label>
       </>}
       <label>Service or profession<select name="profession" value={service}
-        onChange={event => { setProfession(event.target.value); setVirtual(false); reset() }}><option>Doctor</option><option>Nurse</option><option>Physiotherapist</option><option value="Counselling">Virtual Counselling</option></select></label>
+        onChange={event => changeService(event.target.value)}>
+        <option value="Doctor">Doctor</option>
+        <option value="Nurse">Home nursing</option>
+        <option value="Physiotherapist">Physiotherapy</option>
+        {services?.caregiver && <>
+          <option value="Caregiver">Caregiver support</option>
+          <option value="Elderly care">Elderly care</option>
+        </>}
+        {services?.counselling && <option value="Counselling">Online counselling</option>}
+      </select></label>
+      {support && <div>
+        <p>Caregivers provide non-clinical daily support. For nursing care, choose a nurse.</p>
+        <button type="button" className="text-button" onClick={() => changeService('Nurse')}>Switch to home nursing</button>
+      </div>}
       {service === 'Doctor' && <label>Consultation type<select name="visitType" value={isVirtual ? 'virtual' : 'home'}
         onChange={event => { setVirtual(event.target.value === 'virtual'); reset() }}>
-        <option value="home">Home visit</option><option value="virtual">Virtual consultation</option>
+        <option value="home">Home visit</option>{services?.telemedicine && <option value="virtual">Telemedicine</option>}
       </select></label>}
       <div>
         <label>Preferred date and time (local time)<input name="time" type="datetime-local" aria-describedby="visit-time-zone" required onChange={reset} /></label>
-        {counselling ? <small id="visit-time-zone">East Africa Time (UTC+3)</small> : <TimeZoneHint id="visit-time-zone" area={area} />}
+        {isVirtual ? <small id="visit-time-zone">East Africa Time (UTC+3)</small> : <TimeZoneHint id="visit-time-zone" area={area} />}
       </div>
       <fieldset>
         <legend>Clinician preference</legend>
         <label className="check"><input type="radio" name="mode" checked={mode === 'Automatic'} onChange={() => { setMode('Automatic'); reset() }} /> Find a clinician for me</label>
         <label className="check"><input type="radio" name="mode" checked={mode === 'Choose'} onChange={() => { setMode('Choose'); reset() }} /> Choose a clinician</label>
       </fieldset>
-      <p>{counselling ? 'Matching uses verified credentials, language preference and availability. No home visit or travel fee applies.' : 'Matches use county service coverage and availability for your selected time.'}</p>
+      <p>{counselling ? 'Matching uses verified credentials, language preference and availability. No home visit or travel fee applies.' : isVirtual ? 'Matches use doctor availability. No travel fee applies.' : 'Matches use county service coverage and availability for your selected time.'}</p>
       {mode === 'Choose' && linked && !candidates && <p>Selected clinician <strong>{linked.name}</strong>. Choose a location and time, then check their availability.</p>}
       {mode === 'Choose' && unavailable &&
         <p role="status">{linked?.id === selectedId ? linked.name : 'The selected clinician'} is unavailable for this visit.
@@ -227,7 +260,7 @@ export function RequestVisit() {
 
 function Details({ visit, counties }: { visit: Visit; counties?: County[] }) {
   return <>
-    <h3>{visit.isVirtual && 'Virtual '}{visit.profession}{visit.profession !== 'Counselling' && ' · ' + (counties?.find(county => county.code === visit.countyCode)?.name ?? 'Kenya')}</h3>
+    <h3>{visit.isVirtual && 'Virtual '}{visit.profession}{!visit.isVirtual && ' · ' + (counties?.find(county => county.code === visit.countyCode)?.name ?? 'Kenya')}</h3>
     <p><time dateTime={visit.startsAt}>{localTime(visit.startsAt, visit.timeZoneId)}</time></p>
     {visit.status && <p><strong>{labels[visit.status]}</strong></p>}
     {visit.sessionLink && <p><a className="button" referrerPolicy="no-referrer" href={visit.sessionLink}>Join private session</a></p>}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { api, useAction } from './account-api'
+import { bookingLink, virtualLinks, type BookingServices } from './booking-links'
+import { api, useAction, useResource } from './account-api'
 import './App.css'
 import AccountPage, { type Session } from './AccountPage'
 import { CountrySelection, KenyaCoverage } from './Coverage'
@@ -11,15 +12,15 @@ const visitSteps = [
 ]
 
 function Landing() {
+  const { data: services, error } = useResource<BookingServices>('booking-services')
   return (
     <>
       <section className="hero">
         <div className="wrap hero-grid">
           <div>
             <h1>Healthcare that comes to your home.</h1>
-            <p className="intro">mDaktari is building a simpler way to arrange home visits from doctors, nurses, and physiotherapists across Africa, starting in Kenya.</p>
+            <p className="intro">mDaktari is building a simpler way to arrange home visits from doctors, nurses, physiotherapists, and caregivers across Africa, starting in Kenya.</p>
             <div className="hero-actions">
-              <a className="button" href="/visits/request?profession=Counselling">Virtual Counselling</a>
               <a className="button" href="/visits/request">Request a home visit <span aria-hidden="true">→</span></a>
               <a href="/register?role=clinician">Apply as a clinician</a>
             </div>
@@ -28,8 +29,9 @@ function Landing() {
             <h2 id="care-types">Who can visit</h2>
             <ul>
               <li>Doctors</li>
-              <li>Nurses</li>
+              <li>Nurses for home nursing</li>
               <li>Physiotherapists</li>
+              <li>Caregivers for daily support and elderly care{services && !services.caregiver && ' (planned)'}</li>
             </ul>
           </aside>
         </div>
@@ -42,6 +44,22 @@ function Landing() {
             <li key={title}><h3>{title}</h3><p>{description}</p></li>
           ))}
         </ol>
+      </section>
+
+      <section className="wrap launch" aria-labelledby="virtual-appointments">
+        <h2 id="virtual-appointments">Virtual appointments</h2>
+        <div className="virtual-services">
+          {(['telemedicine', 'counselling'] as const).map(key => {
+            const doctor = key === 'telemedicine'
+            const title = doctor ? 'Telemedicine' : 'Online counselling'
+            return <div key={key}>
+              <h3>{title}</h3>
+              <p>{doctor ? 'Meet a doctor online.' : 'Talk to a counsellor in a virtual-only session.'}</p>
+              {services?.[key] ? <a className="button" href={virtualLinks[key]}>Book {title.toLowerCase()}</a>
+                : <p>{error ? 'Availability unavailable' : services ? 'Planned' : 'Checking availability…'}</p>}
+            </div>
+          })}
+        </div>
       </section>
 
       <section className="wrap launch" aria-labelledby="launch-status">
@@ -92,7 +110,7 @@ export default function App() {
             <a href="/coverage" aria-current={coverage ? 'page' : kenya ? 'location' : undefined}>Coverage</a>
             {session?.signedIn ? <button type="button" className="header-session" disabled={busy}
               onClick={() => void run(async () => { await api('account/logout', 'POST'); location.assign('/') })}>Sign out</button>
-              : session && <a href={path === '/visits/request' ? '/sign-in?next=request' : '/sign-in'}>Sign in</a>}
+              : session && <a href={path === '/visits/request' ? bookingLink('/sign-in') : '/sign-in'}>Sign in</a>}
           </nav>
         </div>
         {error && <p className="wrap" role="alert">{error}</p>}

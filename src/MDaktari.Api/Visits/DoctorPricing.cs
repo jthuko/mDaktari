@@ -70,6 +70,7 @@ public static partial class VisitEndpoints
         patient.MapPost("/quote", async (Search input, CoverageContext db, IWebHostEnvironment env,
             IConfiguration config, CancellationToken ct) =>
         {
+            if (!EnabledService(input.Profession, input.IsVirtual, env, config)) return InvalidSearch();
             if (input.Urgent) return Results.BadRequest(new { error = Emergency(config) });
             var schedule = await ResolveSearch(input, db, ct);
             if (schedule is null) return InvalidSearch();
@@ -92,7 +93,7 @@ public static partial class VisitEndpoints
     private static IQueryable<Candidate> Offered(CoverageContext db, Search input, DateTimeOffset start)
     {
         if (input.Profession == Counselling) return Counsellors(db, start, input.LowMood, input.Language);
-        var candidates = Candidates(db, input.CountyCode, input.Profession!, start);
+        var candidates = Candidates(db, input.CountyCode, input.Profession!, start, input.IsVirtual);
         if (input.Profession != "Doctor") return candidates;
         var prices = db.Set<DoctorPricing>();
         return input.IsVirtual
@@ -142,6 +143,6 @@ public static partial class VisitEndpoints
             }
         }
         if (input.IsVirtual) return new(null, Error: "No virtual doctor is available. Choose another time.");
-        return new(CurrentQuote(env, config, input.Profession!));
+        return new(CurrentQuote(env, config, input.Profession == "Elderly care" ? "Caregiver" : input.Profession!));
     }
 }

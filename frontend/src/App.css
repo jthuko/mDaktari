@@ -1,4 +1,4 @@
-﻿.wrap { width: min(70rem, 100% - 3rem); margin-inline: auto; }
+.wrap { width: min(70rem, 100% - 3rem); margin-inline: auto; }
 .site-header { background: var(--surface); border-bottom: 1px solid var(--line); }
 .header-inner, .site-footer .wrap { display: flex; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; flex-wrap: wrap; }
 .header-inner { padding-block: .7rem; }
@@ -26,6 +26,10 @@ h3 { line-height: 1.25; margin-bottom: .4rem; }
 .steps h3 { margin-top: .4rem; }
 .steps p, .launch p, .directory p { color: var(--muted); }
 .steps p, .launch p { margin-bottom: 0; }
+.virtual-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; }
+.virtual-services > div { background: var(--surface); border: 1px solid var(--line); border-radius: .7rem; padding: 1.3rem; }
+.virtual-services h3 { margin-top: 0; }
+.virtual-services .button { margin-top: 1rem; }
 .launch { border-top: 1px solid var(--line); padding-block: 2rem; }
 .directory h1 { font-size: clamp(2.5rem, 6vw, 4.5rem); }
 .directory ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .55rem; padding: 0; list-style: none; }

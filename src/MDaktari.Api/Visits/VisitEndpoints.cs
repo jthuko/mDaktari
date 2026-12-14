@@ -16,6 +16,17 @@ public static partial class VisitEndpoints
     private const string NoMatch = "NoMatch";
     private static readonly TimeSpan Duration = TimeSpan.FromHours(1);
 
+    private static bool EnabledService(string? profession, bool isVirtual, IWebHostEnvironment env, IConfiguration config) =>
+        profession switch
+        {
+            "Doctor" when isVirtual => config.GetValue("Booking:Telemedicine", env.IsDevelopment()),
+            Counselling => isVirtual && config.GetValue("Booking:Counselling", env.IsDevelopment()),
+            "Caregiver" or "Elderly care" => !isVirtual && PaymentsEnabled(env, config) &&
+                config.GetValue("Booking:Caregiver", true) &&
+                config.GetValue<long>("SimulatedPayments:PricesMinor:Caregiver") is > 0 and <= 100_000_000,
+            _ => true
+        };
+
     public static void MapVisits(this WebApplication app)
     {
         app.MapGet("/api/coverage/time-zone", async (string countryCode, int countyCode, CoverageContext db, CancellationToken ct) =>
@@ -26,6 +37,13 @@ public static partial class VisitEndpoints
                 timeZoneId = zone.Id,
                 label = "East Africa Time (UTC+3)"
             });
+        });
+
+        app.MapGet("/api/booking-services", (IWebHostEnvironment env, IConfiguration config) => new
+        {
+            telemedicine = EnabledService("Doctor", true, env, config),
+            counselling = EnabledService(Counselling, true, env, config),
+            caregiver = EnabledService("Caregiver", false, env, config)
         });
 
         var patient = app.MapGroup("/api/visits").RequireAuthorization(policy => policy.RequireRole(Roles.Patient));
@@ -50,8 +68,9 @@ public static partial class VisitEndpoints
             var row = await db.Visits.AsNoTracking().Include(visit => visit.Disputes).SingleOrDefaultAsync(v => v.Id == id && v.PatientId == owner, ct);
             return row is null ? Results.NotFound() : Results.Ok(PrivateView(row));
         });
-        patient.MapPost("/options", async (Search input, ClaimsPrincipal user, CoverageContext db, CancellationToken ct) =>
+        patient.MapPost("/options", async (Search input, ClaimsPrincipal user, CoverageContext db, IWebHostEnvironment env, IConfiguration config, CancellationToken ct) =>
         {
+            if (!EnabledService(input.Profession, input.IsVirtual, env, config)) return InvalidSearch();
             var schedule = await ResolveSearch(input, db, ct);
             if (schedule is null) return InvalidSearch();
             var owner = UserId(user);
@@ -106,6 +125,8 @@ public static partial class VisitEndpoints
         if (input.RequestKey == Guid.Empty) return (null, Results.BadRequest(new { error = "A request key is required." }));
         var existing = await db.Visits.Include(row => row.Disputes).SingleOrDefaultAsync(row => row.PatientId == owner && row.SourceChannel == source && row.RequestKey == input.RequestKey, ct);
         if (existing is not null) return (existing, null);
+        if (!EnabledService(input.Profession, input.IsVirtual, environment, configuration))
+            return (null, StateConflict("This service is unavailable."));
         var search = new Search(input.CountryCode, input.CountyCode, input.Profession, input.LocalStart,
             input.IsVirtual, input.Mode == "Choose" ? input.ClinicianId : null, input.LowMood, input.Language);
         var schedule = await ResolveSearch(search, db, ct);
@@ -134,10 +155,20 @@ public static partial class VisitEndpoints
         var found = await options.AnyAsync(candidate => preferred == null || candidate.Id == preferred, ct);
         if (!found && preferred is not null)
             return (null, StateConflict("That clinician is unavailable for this visit. Choose another clinician or ask mDaktari to find one."));
+        // The legacy non-counselling row requires a county. For telemedicine it describes
+        // the booked provider slot only and never filters patient searches or travel.
+        int? county = input.IsVirtual ? null : input.CountyCode;
+        if (input.IsVirtual && input.Profession == "Doctor")
+        {
+            county = await db.Availability.Where(slot => slot.ClinicianId == preferred &&
+                slot.StartsAt == schedule.Value.Utc && slot.CountyCode != null)
+                .OrderBy(slot => slot.CountyCode).Select(slot => slot.CountyCode).FirstOrDefaultAsync(ct);
+            if (county is null) return (null, StateConflict("No virtual doctor is available at this time."));
+        }
         var row = new Visit
         {
             Id = Guid.NewGuid(), RequestKey = input.RequestKey, PatientId = owner, CountryCode = "KE",
-            CountyCode = input.Profession == Counselling ? null : input.CountyCode,
+            CountyCode = county,
             LowMood = input.LowMood, Language = input.Language, Profession = input.Profession!, StartsAt = schedule.Value.Utc, TimeZoneId = schedule.Value.ZoneId,
             AssessmentOf = input.AssessmentOf, IsVirtual = input.IsVirtual, TotalMinor = quote?.TotalMinor,
             ConsultationMinor = quote?.TotalMinor - price.Travel, TravelMinor = quote is null ? null : price.Travel,
@@ -214,7 +245,7 @@ public static partial class VisitEndpoints
             (row.Payment == null || row.Payment.State == "Held") &&
             (row.PreferredClinicianId == null || row.PreferredClinicianId == clinicianId) &&
             !db.VisitDeclines.Any(decline => decline.VisitId == row.Id && decline.ClinicianId == clinicianId) &&
-            db.Availability.Any(slot => slot.ClinicianId == clinicianId && slot.StartsAt == row.StartsAt && slot.CountyCode == row.CountyCode))
+            db.Availability.Any(slot => slot.ClinicianId == clinicianId && slot.StartsAt == row.StartsAt && (row.IsVirtual || slot.CountyCode == row.CountyCode)))
             .OrderBy(row => row.StartsAt).ToListAsync(ct);
         var offers = new List<object>();
         foreach (var visit in potential)
@@ -294,15 +325,16 @@ public static partial class VisitEndpoints
     private static IQueryable<Candidate> VisitCandidates(CoverageContext db, Visit visit) =>
         visit.Profession == Counselling
             ? Counsellors(db, visit.StartsAt, visit.LowMood, visit.Language)
-            : Candidates(db, visit.CountyCode!.Value, visit.Profession, visit.StartsAt);
+            : Candidates(db, visit.CountyCode ?? 0, visit.Profession, visit.StartsAt, visit.IsVirtual);
 
-    private static IQueryable<Candidate> Candidates(CoverageContext db, int countyCode, string profession, DateTimeOffset start)
+    private static IQueryable<Candidate> Candidates(CoverageContext db, int countyCode, string profession, DateTimeOffset start, bool remote = false)
     {
+        var category = profession == "Elderly care" ? "Caregiver" : profession;
         var earliestOverlap = start - Duration;
         var latestOverlap = start + Duration;
         return db.Applications.AsNoTracking()
-            .Where(row => row.Status == "Approved" && row.Category == profession &&
-                db.Availability.Any(slot => slot.ClinicianId == row.ApplicantId && slot.CountyCode == countyCode && slot.StartsAt == start) &&
+            .Where(row => row.Status == "Approved" && row.Category == category &&
+                db.Availability.Any(slot => slot.ClinicianId == row.ApplicantId && (remote ? slot.CountyCode != null : slot.CountyCode == countyCode) && slot.StartsAt == start) &&
                 !db.Visits.Any(visit => visit.Status != Cancelled && visit.AssignedClinicianId == row.ApplicantId &&
                     visit.StartsAt > earliestOverlap && visit.StartsAt < latestOverlap))
             .OrderBy(row => row.LegalName).ThenBy(row => row.ApplicantId)
@@ -335,15 +367,16 @@ public static partial class VisitEndpoints
         Search input, CoverageContext db, CancellationToken ct)
     {
         if (input.Urgent) return null;
-        if (input.Profession == Counselling)
+        if (input.Profession == Counselling || input.IsVirtual && input.Profession == "Doctor")
         {
+            if (input.Profession == "Doctor" && (input.LowMood || input.Language != null)) return null;
             if (!input.IsVirtual || input.Language is not (null or "English" or "Kiswahili")) return null;
             var kenya = TimeZoneInfo.FindSystemTimeZoneById(VisitTime.KenyaZoneId);
             return VisitTime.ParseLocal(input.LocalStart, kenya) is { } time ? (time, kenya.Id) : null;
         }
         if (input.LowMood || input.Language != null) return null;
         if (input.IsVirtual && input.Profession != "Doctor") return null;
-        if (input.Profession is not ("Doctor" or "Nurse" or "Physiotherapist")) return null;
+        if (input.Profession is not ("Doctor" or "Nurse" or "Physiotherapist" or "Caregiver" or "Elderly care")) return null;
         var zone = await VisitTime.ResolveAsync(db, input.CountryCode, input.CountyCode, ct);
         return zone is not null && VisitTime.ParseLocal(input.LocalStart, zone) is { } utc
             ? (utc, zone.Id)
