@@ -7,22 +7,26 @@ public sealed class BookingMessageWorker(IServiceScopeFactory scopes, ILogger<Bo
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        logger.LogInformation("Simulated booking message worker started");
+        logger.LogInformation("Booking message worker started");
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 await using var scope = scopes.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<CoverageContext>();
-                if (await BookingMessageDelivery.RunOneAsync(db, stoppingToken)) continue;
+                var gateway = scope.ServiceProvider.GetRequiredService<SandboxSms>();
+                var sent = await SandboxDelivery.RunOneAsync(db, gateway, stoppingToken);
+                var meta = scope.ServiceProvider.GetRequiredService<MetaTestClient>();
+                sent |= await SandboxDelivery.RunOneAsync(db, meta, stoppingToken);
+                if (await BookingMessageDelivery.RunOneAsync(db, stoppingToken) || sent) continue;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 return;
             }
-            catch (Exception error)
+            catch (Exception)
             {
-                logger.LogError(error, "Simulated booking message delivery failed");
+                logger.LogError("Booking message delivery failed. Check queue status.");
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(500), stoppingToken);

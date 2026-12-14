@@ -7,6 +7,7 @@ public sealed class BookingConversation
 {
     public Guid Id { get; init; }
     public required string Channel { get; init; }
+    public bool Sandbox { get; init; }
     public Guid Sender { get; init; }
     public string? SenderPhone { get; init; }
     public Guid? AssessmentOf { get; set; }
@@ -52,6 +53,11 @@ public sealed class BookingConversation
         var outbox = model.Entity<BookingMessage>();
         outbox.HasIndex(row => new { row.ConversationId, row.InboundId }).IsUnique();
         outbox.HasIndex(row => new { row.DeliveredAt, row.Id });
+        outbox.Property(row => row.ProviderId).HasMaxLength(256).UseCollation("Latin1_General_100_BIN2");
+        outbox.Property(row => row.SandboxCode).HasMaxLength(64);
+        outbox.Property(row => row.DeliveryState).HasMaxLength(16);
+        outbox.HasIndex(row => row.ProviderId).IsUnique().HasFilter("[ProviderId] IS NOT NULL");
+        outbox.HasIndex(row => new { row.SandboxCode, row.DeliveryState, row.NextAttempt });
         outbox.Property(row => row.Reply).HasMaxLength(500);
         outbox.HasOne<BookingConversation>().WithMany().HasForeignKey(row => row.ConversationId);
     }
@@ -61,6 +67,12 @@ public sealed record LinkedTextVisit(Guid VisitId, Guid ConversationId, Guid Pho
 
 public sealed class BookingMessage
 {
+    public DateTimeOffset? ReplyUntil { get; init; }
+    public string? SandboxCode { get; init; }
+    public string? ProviderId { get; set; }
+    public string? DeliveryState { get; set; }
+    public int Attempts { get; set; }
+    public DateTimeOffset? NextAttempt { get; set; }
     public Guid? DocumentVisitId { get; init; }
     public Guid? JoinVisitId { get; init; }
     public long Id { get; init; }
@@ -75,7 +87,7 @@ public static class BookingMessageDelivery
     public static async Task<bool> RunOneAsync(CoverageContext db, CancellationToken ct)
     {
         await using var transaction = await VisitEndpoints.LockAsync(db, ct);
-        var message = await db.Set<BookingMessage>().Where(row => row.DeliveredAt == null)
+        var message = await db.Set<BookingMessage>().Where(row => row.DeliveredAt == null && row.SandboxCode == null)
             .OrderBy(row => row.Id).FirstOrDefaultAsync(ct);
         if (message is null) return false;
 

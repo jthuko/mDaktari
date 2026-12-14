@@ -20,6 +20,9 @@ internal sealed class PaymentWorkerProcess : IAsyncDisposable
             RedirectStandardError = true
         };
         start.ArgumentList.Add(worker);
+        // Never inherit an interactive developer's sandbox transport in test processes.
+        start.Environment["WhatsApp__Provider"] = "Simulator";
+        start.Environment["Sms__Provider"] = "Simulator";
         start.Environment["DOTNET_ENVIRONMENT"] = "Development";
         start.Environment["ConnectionStrings__MDaktari"] = connectionString;
         start.Environment["SimulatedPayments__Enabled"] = "true";

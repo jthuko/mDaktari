@@ -17,7 +17,7 @@ namespace MDaktari.Api.Coverage.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.12")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -584,6 +584,9 @@ namespace MDaktari.Api.Coverage.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("nvarchar(160)");
 
+                    b.Property<bool>("Sandbox")
+                        .HasColumnType("bit");
+
                     b.Property<Guid>("Sender")
                         .HasColumnType("uniqueidentifier");
 
@@ -616,11 +619,18 @@ namespace MDaktari.Api.Coverage.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
 
+                    b.Property<int>("Attempts")
+                        .HasColumnType("int");
+
                     b.Property<Guid>("ConversationId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<DateTimeOffset?>("DeliveredAt")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("DeliveryState")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
 
                     b.Property<Guid?>("DocumentVisitId")
                         .HasColumnType("uniqueidentifier");
@@ -631,17 +641,38 @@ namespace MDaktari.Api.Coverage.Migrations
                     b.Property<Guid?>("JoinVisitId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTimeOffset?>("NextAttempt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ProviderId")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)")
+                        .UseCollation("Latin1_General_100_BIN2");
+
                     b.Property<string>("Reply")
                         .IsRequired()
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<DateTimeOffset?>("ReplyUntil")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("SandboxCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("ProviderId")
+                        .IsUnique()
+                        .HasFilter("[ProviderId] IS NOT NULL");
 
                     b.HasIndex("ConversationId", "InboundId")
                         .IsUnique();
 
                     b.HasIndex("DeliveredAt", "Id");
+
+                    b.HasIndex("SandboxCode", "DeliveryState", "NextAttempt");
 
                     b.ToTable("BookingMessage");
                 });

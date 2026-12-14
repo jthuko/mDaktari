@@ -10,6 +10,8 @@ public static partial class VisitEndpoints
 {
     public static void MapBookingMessages(this WebApplication app)
     {
+        MapSandbox(app);
+        MapMetaTest(app);
         var simulator = app.MapGroup("/api/dev/messages/{channel}/{sender:guid}");
         simulator.AddEndpointFilter(async (context, next) =>
         {
@@ -27,7 +29,7 @@ public static partial class VisitEndpoints
             var phone = SimulatedSenderPhone(http);
             var replies = await (from message in db.Set<BookingMessage>()
                 join conversation in db.Set<BookingConversation>() on message.ConversationId equals conversation.Id
-                where conversation.Channel == source && conversation.Sender == sender &&
+                where !conversation.Sandbox && conversation.Channel == source && conversation.Sender == sender &&
                     conversation.SenderPhone == phone && message.DeliveredAt != null
                 orderby message.Id
                 select new { message.InboundId, text = message.Reply, message.DeliveredAt }).ToListAsync(ct);
@@ -49,26 +51,36 @@ public static partial class VisitEndpoints
         if (input.MessageId == Guid.Empty || !Valid(input.Text, 500))
             return Results.BadRequest(new { error = "Supply a message ID and 1–500 characters." });
 
+        return await ProcessMessageAsync(source, sender, input, SimulatedSenderPhone(http), db, environment, configuration, ct);
+    }
+
+    private static async Task<IResult> ProcessMessageAsync(string source, Guid sender, MessageInput input,
+        string? phone, CoverageContext db, IWebHostEnvironment environment, IConfiguration configuration,
+        CancellationToken ct, string? sandboxCode = null, DateTimeOffset? replyUntil = null)
+    {
         await using var transaction = await LockAsync(db, ct);
-        var phone = SimulatedSenderPhone(http);
         var conversations = db.Set<BookingConversation>();
         var conversation = await conversations.SingleOrDefaultAsync(row => row.Channel == source && row.Sender == sender, ct);
         if (conversation is null)
         {
-            conversation = new BookingConversation { Id = Guid.NewGuid(), Channel = source, Sender = sender, SenderPhone = phone };
+            conversation = new BookingConversation { Id = Guid.NewGuid(), Channel = source, Sender = sender, SenderPhone = phone, Sandbox = sandboxCode != null };
             conversations.Add(conversation);
         }
-        else if (conversation.SenderPhone != phone) return Results.NotFound();
+        else if (conversation.Sandbox != (sandboxCode != null) || conversation.SenderPhone != phone) return Results.NotFound();
 
         var outbox = db.Set<BookingMessage>();
         if (await outbox.AnyAsync(row => row.ConversationId == conversation.Id && row.InboundId == input.MessageId, ct))
-            return Results.Accepted(value: new { input.MessageId });
+            return sandboxCode is null ? Results.Accepted(value: new { input.MessageId }) : Results.Ok();
 
         var reply = await ReplyAsync(conversation, input.Text!.Trim(), db, environment, configuration, ct);
-        outbox.Add(new BookingMessage { ConversationId = conversation.Id, InboundId = input.MessageId, Reply = reply });
+        outbox.Add(new BookingMessage
+        {
+            ConversationId = conversation.Id, InboundId = input.MessageId, Reply = reply,
+            ReplyUntil = replyUntil, SandboxCode = sandboxCode, DeliveryState = sandboxCode is null ? null : "Queued"
+        });
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return Results.Accepted(value: new { input.MessageId });
+        return sandboxCode is null ? Results.Accepted(value: new { input.MessageId }) : Results.Ok();
     }
 
     private static async Task<string> ReplyAsync(BookingConversation thread, string text,
@@ -277,6 +289,11 @@ public static partial class VisitEndpoints
         {
             var time = thread.LocalStart!.Replace('T', ' ');
             return FormattableString.Invariant($"Virtual session {time} EAT. Fee and total KES {quote!.TotalMinor / 100m:F2}. Submit? Reply YES or NO. For urgent help reply URGENT.");
+        }
+        if (thread.Sandbox)
+        {
+            var total = quote is null ? "" : FormattableString.Invariant($" Total KES {quote.TotalMinor / 100m:F2}.");
+            return $"Appointment {thread.LocalStart!.Replace('T', ' ')} EAT.{total} Submit? Reply YES or NO.";
         }
         var county = await db.Counties.SingleAsync(row => row.Code == thread.CountyCode, ct);
         var recipient = thread.ForSomeoneElse ? "someone you care for" : "yourself";

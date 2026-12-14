@@ -1,5 +1,65 @@
 # Implementation status
 
+## Provider rehearsal preflight
+
+At 2026-12-14 05:34:12 UTC, both providers were blocked before any network traffic. The local process environment, Development settings, launch profiles and available project secret stores had no matching provider settings. No callback gateway or test device sessions were available to this run. No routes were exposed. This is a configuration check, not evidence about resources in an external dashboard.
+
+| Provider | Result | Inbound event | Outbound acceptance | Delivery report | Test device receipt | Masked correlation IDs and provider UTC timestamps |
+| --- | --- | --- | --- | --- | --- | --- |
+| Africa's Talking | Blocked | None observed | None observed | None observed | Unverified | Unavailable |
+| Meta WhatsApp | Blocked | None observed | None observed | None observed | Unverified | Unavailable |
+
+- SMS needs Sms__Provider, Sms__ApiKey, Sms__ShortCode, Sms__TestNumbers and Sms__CallbackSecret. Provision a dedicated two-way sandbox code and two synthetic simulator handsets. Route only the incoming and delivery POST paths through the restricted gateway. Actual callback fields and authenticated inbox timing remain unverified.
+- WhatsApp needs WhatsApp__Provider, WhatsApp__TestBusinessId, WhatsApp__TestPhoneId, WhatsApp__AccessToken, WhatsApp__AppSecret, WhatsApp__VerifyToken, WhatsApp__Version and WhatsApp__TestNumbers. Use the test business and approved test devices. Register the GET and POST webhook over HTTPS and subscribe to messages. Registration, provider signatures and delivery events remain unverified.
+- Neither provider generated a booking or simulated hold in this preflight. The booking, single hold, retry, replay and restart results below are local fixture evidence only. Follow the linked README instructions separately for each provider.
+
+Checkpoint validation passed the Release build with zero warnings and errors, frontend production build and lint. Two automatic EF attempts timed out. The [explicit empty database procedure](../README.md#reproduce-the-local-verification) succeeded on a fresh SQL Server database. All 16 migrations applied and the history ended at 20261214043510_WhatsAppTestDelivery. The initial integration run passed 15/16. Simulated payment recovery failed once, then passed alone and in a clean full run of 16/16 with zero skips. The retries used DOTNET_GCConserveMemory=7 and DOTNET_gcServer=0 without application changes. The initial failure was not reproduced and its cause remains unconfirmed.
+
+## SMS and WhatsApp test transports
+
+The messaging checkpoint builds on 78f5c4d75956e2a02245fad5ddc52d6181503b4f. Both adapters are Development-only and opt-in. See [SMS setup and verification commands](../README.md#africas-talking-two-way-sms-sandbox) and [WhatsApp test configuration](../README.md#whatsapp-cloud-api-test-setup).
+
+| Scenario | Africa's Talking SMS | Meta WhatsApp |
+| --- | --- | --- |
+| Guest reference and status before and after acceptance | Locally verified | Locally verified |
+| Linked number and authenticated visit list API | Locally verified | Locally verified |
+| Empty slot with no payment and other sender denied | Locally verified | Locally verified |
+| Duplicate events, repeated confirmation, concurrent workers, one simulated hold and receipt | Locally verified | Locally verified |
+| HTTP 429 followed by worker restart and a single accepted reply | Locally verified | Locally verified |
+| Callback controls | Locally verified with gateway credential and inbox mismatch | Locally verified with challenge, HMAC rejection and recipient correlation |
+| Delivery fixtures | Locally verified 101, Sent, Submitted, Buffered, Success, Delivered, Expired, Failed and Rejected | Locally verified acceptance, sent, delivered, read, failed and late regression |
+| Provider callbacks, actual retries, handset display and real delivery reports | Blocked | Blocked |
+
+No provider-observed events or sanitized provider trace. The tests use Kestrel, isolated SQL Server databases, simulated payment processing and HTTP fixtures. Cross-channel lookup isolation uses the loopback simulator. Account history was checked via API. No browser or handset interaction is counted. The first full run passed 15/16 because the wrong-recipient WhatsApp fixture supplied an SMS status that was ignored. Corrected the fixture to use a supported Meta status and expanded SMS delivery coverage.
+
+No provider settings were found in the environment or worker secret store. No reachable callback URLs or authorized device sessions were supplied. For SMS, configure the sandbox key, dedicated two-way code, two simulator numbers and restricted HTTPS ingress with an independent callback secret. Check the first inbound form against authenticated inbox read-back and verify delivery form names before relying on this code. For WhatsApp, provision the test WABA, sender ID, approved test recipients, token, app secret, verification token and version. Register the HTTPS webhook and subscribe to messages. Run each setup guide from a synthetic test device and record only counts and state transitions.
+
+Final local validation passed all 16 SQL Server cases, the Release build with zero warnings and errors, fresh migration through WhatsAppTestDelivery, frontend production build and lint. ASP.NET shared runtime and EF CLI upgrades remain outstanding. Payment collection, dual-confirmation release, platform fee settlement and full refund still require separate partner validation. Prescribing and pharmacy remain simulated.
+
+## Development checkpoint and earlier SMS sandbox rehearsal
+
+Local baseline commit `78f5c4d75956e2a02245fad5ddc52d6181503b4f` includes the prior mDaktari features and the Identity dependency update. No push or deployment. The SMS adapter, migration, tests and notes were developed separately after that baseline.
+
+The two worker NU1902 warnings for [GHSA-47j5-f64q-w7xc](https://github.com/advisories/GHSA-47j5-f64q-w7xc) were Microsoft.AspNetCore.Identity.EntityFrameworkCore and Microsoft.Extensions.Identity.Core 10.0.12. The API Identity package and EF Core SQL Server and Design references moved to 10.0.16. Both affected packages resolve to 10.0.16 in the worker dependency graph and assets file. The baseline Release build had zero warnings and errors, the SQL suite passed 14/14, and frontend build, lint and the full migration to a fresh SQL Server database passed. The final Release build had zero warnings and errors, the SQL suite passed 15/15 with no skips, and frontend build, lint and migration through SandboxSmsDelivery passed on a different fresh database. The local ASP.NET shared runtime and dotnet-ef tool remain at 10.0.12. Patch the host runtime independently before production and align the CLI tool. The EF version notice did not prevent migration.
+
+See the [SMS sandbox setup and commands](../README.md#africas-talking-two-way-sms-sandbox). The test used Kestrel, SQL Server, two competing in-process booking workers, a separate simulated payment worker and an in-memory HTTP handler for Africa's Talking. Only the provider HTTP calls were substituted in the SMS transport. Phone verification used the loopback simulator.
+
+| Scenario | Evidence | Outcome |
+| --- | --- | --- |
+| Guest SMS | Local only | PASS. Received a reference, awaiting payment, request received and clinician confirmed responses. |
+| Linked patient | Local only | PASS. Verified the number, submitted a second request and matched its ID to the owner's authenticated visit history API. |
+| No opening | Local only | PASS. No-match reply and no payment record. |
+| Duplicate callbacks and repeated YES and PAY | Local only | PASS. One guest booking, one hold operation, one provider simulator receipt and one ledger hold. |
+| Concurrent callbacks and workers | Local only | PASS. One reply per unique inbound event in the fixture. |
+| Restart | Local only | PASS. HTTP 429 persisted a retry. Stopped the worker and started new instances. One accepted reply after recovery. |
+| Invalid callbacks | Local only | PASS. Disabled adapter, invalid ingress credential, unlisted number, mismatched inbox content and wrong delivery recipient refused. |
+| Conversation isolation | Local only | PASS. Guest and linked numbers could not retrieve one another's references. |
+| Actual provider round trip | Blocked | No sandbox key, configured two-way code, simulator sessions or accessible callback gateway were available to this run. No request reached the provider. |
+
+The fixture exercised acceptance code 101, Submitted, Buffered, Success, Failed and Rejected, including duplicate success and a late failure after success. HTTP 429 was injected. Zero statuses were observed from Africa's Talking. The adapter also recognizes acceptance codes 100 and 102. Ambiguous sends require manual reconciliation. Actual provider form fields, inbox read-back availability, status timing and gateway authentication still require a sandbox rehearsal. The ingress secret is a local control and does not represent a provider signature.
+
+Next, configure the sandbox-only key and dedicated short code, open two synthetic handset sessions, expose the two HTTPS callbacks through the restricted gateway, and confirm an incoming BOOK and the worker's reply in the provider inbox. Record redacted references and delivery reports for the complete journey. WhatsApp test transport results are recorded above. Payment partner verification remains separate for collection, release after both parties confirm, platform fee settlement and full refund. Prescriptions and pharmacy pickup remain local simulators.
+
 ## Virtual visit prescription simulator, 2026-12-13
 
 See [local setup, exchange mapping and production gates](PRESCRIPTION_SIMULATOR.md). The application now separates medication assessment referrals from clinician-reviewed orders. Development-only issuance requires an active doctor grant and an assigned virtual doctor encounter that has started. The local fingerprint has no signature authority. Simulated pharmacy staff can record handovers for one assigned location. No medication payment or delivery is implemented.

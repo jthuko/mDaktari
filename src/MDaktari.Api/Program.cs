@@ -9,6 +9,13 @@ using Microsoft.EntityFrameworkCore;
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHealthChecks();
 if (builder.Environment.IsDevelopment())
+{
+    // Webhook subscription requests include a verification token in the query string.
+    builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+    SandboxSms.Register(builder.Services);
+    MetaTestClient.Register(builder.Services);
+}
+if (builder.Environment.IsDevelopment())
     PaymentProcessor.Register(builder.Services);
 builder.Services.AddDbContext<CoverageContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("MDaktari")));

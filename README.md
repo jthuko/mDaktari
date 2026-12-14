@@ -138,6 +138,114 @@ The phone request has no caller web account. The callback number is stored with 
 dotnet test mDaktari.slnx --filter FullyQualifiedName~Staff_phone_booking_requires_mfa_and_a_verified_hold_without_creating_an_account
 ```
 
+## WhatsApp Cloud API test setup
+
+Meta supplies a [webhook challenge and signed events](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/), [inbound text and status payloads](https://www.postman.com/meta/whatsapp-business-platform/documentation/wlk6lh4/whatsapp-cloud-api) and [outbound text with a message ID](https://www.postman.com/meta/whatsapp-business-platform/request/8gvd47s/send-text-message). These fit the existing conversation and durable queue. Graph uses a shared host for test and live senders. The adapter cannot independently attest that an ID belongs to a test account. Use only the app dashboard's test business, test sender and approved synthetic recipients. Leave the provider unset if those cannot be guaranteed.
+
+1. Use the isolated SQL, Development, simulator and start commands in the SMS section. Leave Sms__Provider unset for a WhatsApp-only run. Use a local secret store to supply the following environment settings to both processes. No secrets belong in launch profiles or shell history.
+
+| Key | Required value |
+| --- | --- |
+| WhatsApp__Provider | MetaTest to opt in. Unset uses local simulation. |
+| WhatsApp__TestBusinessId and WhatsApp__TestPhoneId | Numeric test WABA and phone number **IDs** from the same app |
+| WhatsApp__Version | Graph version supported by that app in vNN.0 format |
+| WhatsApp__AccessToken | Temporary test token scoped to messaging |
+| WhatsApp__AppSecret | App secret for HMAC verification |
+| WhatsApp__VerifyToken | Independent random verification token of at least 32 characters |
+| WhatsApp__TestNumbers | Comma-separated approved synthetic E.164 recipients only |
+
+2. Forward only GET and POST /api/sandbox/whatsapp through private HTTPS ingress. Preserve the raw body and X-Hub-Signature-256. Disable URL, query, header and body logging. Register this URL and the verification token, subscribe the app to the test WABA and messages field. GET echoes the numeric challenge. POST checks the raw SHA-256 HMAC, account, sender ID and recipient allowlist. No templates or business-initiated notifications. Text replies expire 24 hours from the inbound event.
+3. Repeat the guest, linked and empty-slot exercises above using two approved test recipients. Verify the response on the test device and correlate the returned wamid with the callback privately. Record only state transitions and counts. Test invalid signatures and replays locally. Disable ingress and unset test secrets afterwards.
+4. The focused Sandbox_sms_callbacks filter above now exercises both transports. HTTP 429, retry after worker restart and concurrent callbacks are injected locally. Accepted means a provider ID was recorded. Only delivered or read establishes delivery. A missing correlated receipt returns 503 to allow redelivery after the worker commits. Investigate persistent unmatched events in the test dashboard.
+
+## Africa's Talking two-way SMS sandbox
+
+The default transport is the local simulator. The sandbox adapter is opt-in, Development-only and restricted to an explicit set of synthetic Kenyan numbers. It never selects the live host. The [provider sandbox guide](https://help.africastalking.com/en/articles/1170660-how-do-i-get-started-on-the-africa-s-talking-sandbox) describes two-way short codes and browser simulator handsets. [API details](https://community.africastalking.com/forum/help-18238/topic/at-help-comprehensive-94/) cover Kenyan SMS and the sandbox URL. Sandbox success would show a simulator interaction only.
+
+### Reproduce the local verification
+
+Use the repository SDK and a dedicated local SQL instance. The test suite creates and drops a separate GUID database per test. The explicit migration below leaves a uniquely named QA database for inspection. No provider credentials or public endpoint are needed for these checks.
+
+```powershell
+$env:ConnectionStrings__MDaktari = "Server=localhost;Database=MDaktariSmsQA$([guid]::NewGuid().ToString('N'));Integrated Security=True;TrustServerCertificate=True;Command Timeout=360;Connect Timeout=120"
+dotnet restore mDaktari.slnx
+dotnet tool restore
+dotnet build mDaktari.slnx -c Release --no-restore
+dotnet ef database update --project src/MDaktari.Api --configuration Release --no-build
+dotnet test mDaktari.slnx -c Release --no-build --filter FullyQualifiedName~Sandbox_sms_callbacks
+dotnet test mDaktari.slnx -c Release --no-build
+npm.cmd --prefix frontend run build
+npm.cmd --prefix frontend run lint
+```
+
+If automatic database creation times out, create a **different, empty** local database explicitly and retry. This was the successful preflight path. Run in PowerShell after the Release build. The last line should return 20261214043510_WhatsAppTestDelivery for this checkpoint. Keep the same connection for the API and worker.
+
+```powershell
+$dbName="MDaktariMessageQA"+[guid]::NewGuid().ToString('N')
+$c=New-Object System.Data.SqlClient.SqlConnection "Server=localhost;Database=master;Integrated Security=True;TrustServerCertificate=True;Connect Timeout=240"
+try {
+$c.Open()
+$q=$c.CreateCommand()
+$q.CommandTimeout=900
+$q.CommandText="CREATE DATABASE [$dbName]"
+[void]$q.ExecuteNonQuery()
+"Empty QA database created"
+} finally {$c.Dispose()}
+$env:ConnectionStrings__MDaktari="Server=localhost;Database=$dbName;Integrated Security=True;TrustServerCertificate=True;Command Timeout=900;Connect Timeout=240"
+dotnet ef database update --project src/MDaktari.Api --configuration Release --no-build | Select-String 'Applying migration|Done\.|Failed executing|Error Number|^Microsoft.Data.SqlClient.SqlException'
+if ($LASTEXITCODE) { throw 'Migration failed' }
+$c=New-Object System.Data.SqlClient.SqlConnection "Server=localhost;Database=$dbName;Integrated Security=True;TrustServerCertificate=True;Connect Timeout=240"
+try {$c.Open();$q=$c.CreateCommand();$q.CommandText="SELECT MAX(MigrationId) FROM __EFMigrationsHistory";$q.ExecuteScalar()} finally {$c.Dispose()}
+```
+
+The focused test replaces HTTP with an in-memory provider fixture, starts the real booking worker in process and uses a separate local simulated-payment worker. It never opens a provider connection.
+
+### Set up the provider rehearsal
+
+1. In the [sandbox dashboard](https://account.africastalking.com/apps/sandbox), create a dedicated two-way short code with no keyword or premium billing. Register two synthetic +254 numbers in separate [simulator](https://simulator.africastalking.com:1517/) sessions. Use a new isolated QA database with synthetic records only.
+2. Set the following environment variables for the local processes. Supply secrets from a local secret store. Do not put keys in files, callback URLs, command arguments or logs.
+
+| Key | Value |
+| --- | --- |
+| ASPNETCORE_ENVIRONMENT and DOTNET_ENVIRONMENT | Development |
+| ConnectionStrings__MDaktari | Same isolated SQL database in API and worker |
+| Sms__Provider | AfricasTalkingSandbox, or unset to disable provider I/O |
+| Sms__ShortCode | Dedicated sandbox short code, three to eight digits |
+| Sms__TestNumbers | Comma-separated synthetic Kenyan E.164 numbers with no spaces inside a number |
+| Sms__ApiKey | Sandbox API key only. Username is fixed to sandbox. |
+| Sms__CallbackSecret | API and private ingress only. Use a separate high-entropy value of at least 32 characters. |
+| SimulatedMessaging__Enabled | true for local phone verification and the existing simulator |
+| SimulatedPayments__Enabled | true for the simulated hold workflow |
+| SimulatedPrescriptions__Enabled | Keep local simulator settings. No prescription or pickup payload is sent by this adapter. |
+
+3. Start the Development API and worker in separate terminals using the same settings. Run the React app for the patient and clinician checks.
+
+```powershell
+dotnet run --project src/MDaktari.Api --no-launch-profile --configuration Release --no-build --urls http://localhost:5080
+dotnet run --project src/MDaktari.Worker --configuration Release --no-build
+npm.cmd --prefix frontend run dev
+```
+
+4. Expose only the two form POST routes below via a callback-only HTTPS gateway. Keep the Development API private. Configure separate unguessable inbound and delivery paths at the gateway, disable request logging for them, reject other requests, strip any client-provided X-Sandbox-Callback header and inject the configured secret only on matched routes. Never expose /api/dev or the general Development server. Register the two external URLs on the short code dashboard. The local gateway is an operator prerequisite. It is not installed by this repository.
+
+| Internal route | URL-encoded form |
+| --- | --- |
+| /api/sandbox/sms/incoming | id (positive numeric inbox ID), from, to, text |
+| /api/sandbox/sms/delivery | id (outbound provider message ID), phoneNumber, status |
+
+The provider's [authentication note](https://help.africastalking.com/en/articles/5947646-how-can-ensure-that-the-post-request-to-my-callback-url-is-coming-from-africa-s-talking-and-not-some-other-place) describes username and API key authentication. No signed SMS webhook contract was established. X-Sandbox-Callback is a local gateway control. For every incoming command the API calls [Fetch Messages](https://www.postman.com/africastalking/africa-s-talking-apis/documentation/cqm1105/bulk-sms-legacy) with the sandbox key and lastReceivedId one less than the claimed ID. It requires the exact ID, sender, short code and text before processing. The legacy example establishes the cursor and inbox fields only. Verify the exact form field names, ID correspondence and read-back timing on the provisioned code before relying on this path. The adapter uses ordinary bulk replies. Do not configure [on-demand messaging that needs linkId](https://help.africastalking.com/en/articles/2249217-what-is-a-link-id). If unavailable, keep the adapter closed and confirm the verification contract with the provider. Delivery reports are gateway-authenticated and correlated by recipient, short code and outbound ID. They never authorize a booking or payment.
+
+5. Create synthetic patient and approved nurse accounts. Publish two distinct Nairobi openings. Verify one simulator number in the patient's Account using the local phone verification inbox. Keep the other number unlinked. From each simulator send BOOK, KE, 47, NURSE, SELF, a synthetic town, a synthetic landmark, then the appropriate future YYYY-MM-DD HH:mm in East Africa Time. Review the quote, send YES, record the reference, send PAY, then STATUS. Accept the held request as the nurse and check STATUS again. Verify the linked reference in My visits. Retry a confirmation and verify one booking and hold. Test an empty slot and STATUS with the other sender's reference.
+6. Confirm receipt in the browser simulator and compare the dashboard message ID with BookingMessage.ProviderId. Inspect only IDs, state, timestamps and attempt counts. Never log form bodies, callback secrets, phone numbers or message text. Remove sandbox settings and close the ingress when done. Leave WhatsApp on the simulator during the SMS rehearsal.
+
+### Delivery semantics and evidence
+
+Only incoming sandbox SMS replies are sent to the fixed https://api.sandbox.africastalking.com/version1/messaging endpoint. The provider's [delivery guidance](https://help.africastalking.com/en/articles/742491-why-did-my-messages-fail) distinguishes send acceptance from final delivery. An accepted send stores a provider ID. [Current delivery guidance](https://help.africastalking.com/en/articles/16150386-messaging-error-codes) lists Success and Delivered as successful delivery. Both set DeliveredAt. Sent, Submitted and Buffered are intermediate. Failed, Expired and Rejected are terminal. Repeated and regressive callbacks preserve terminal status. An unmatched report returns 404. Reconcile any early report with the provider before relying on it.
+
+A queued send is claimed under the booking lock. The worker releases the lock before HTTP. HTTP 429 and DNS failures use bounded exponential retry, with five attempts maximum. A lost response, timeout, ambiguous server error or expired in-flight claim becomes Unknown instead of automatically repeating a potentially accepted send. Check the sandbox dashboard before any manual recovery. Duplicate inbound IDs do not enqueue another reply. A repeated YES with a fresh ID returns the existing booking status.
+
+All provider payloads and delivery states tested in this checkout used local HTTP fixtures. No provider sandbox delivery has been verified. See [implementation status](docs/IMPLEMENTATION_STATUS.md) for the scenario evidence.
+
 ## Local SMS and WhatsApp booking
 
 Set `SimulatedMessaging__Enabled=true` in both the Development API and Development worker terminals before starting them. Use the same SQL Server connection in both. Apply the migrations first. Enable `SimulatedPayments__Enabled=true` in both terminals to try the hold gate and `PAY`.

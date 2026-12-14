@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Json;
 using MDaktari.Api.Coverage;
 using Microsoft.AspNetCore.Hosting;
@@ -37,7 +37,8 @@ public sealed partial class CountyDirectoryTests(ITestOutputHelper output)
             Assert.Equal(ExpectedCodes, counties.Select(county => county.Code).Order().ToArray());
     });
 
-    private async Task WithFreshDatabaseAsync(Func<WebApplicationFactory<Program>, Task> verify, Func<CoverageContext, Task>? beforeMigration = null)
+    private async Task WithFreshDatabaseAsync(Func<WebApplicationFactory<Program>, Task> verify, Func<CoverageContext, Task>? beforeMigration = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         var configuredConnection = Environment.GetEnvironmentVariable("ConnectionStrings__MDaktari");
         if (string.IsNullOrWhiteSpace(configuredConnection))
@@ -63,7 +64,7 @@ public sealed partial class CountyDirectoryTests(ITestOutputHelper output)
         {
             output.WriteLine($"Created {databaseName}.");
             connection.InitialCatalog = databaseName;
-            await using var factory = new CountyApiFactory(connection.ConnectionString);
+            await using var factory = new CountyApiFactory(connection.ConnectionString, configureServices);
             factory.UseKestrel(0);
 
             var options = new DbContextOptionsBuilder<CoverageContext>()
@@ -95,11 +96,12 @@ public sealed partial class CountyDirectoryTests(ITestOutputHelper output)
 
     private sealed record CountyResponse(int Code);
 
-    private sealed class CountyApiFactory(string connectionString) : WebApplicationFactory<Program>
+    private sealed class CountyApiFactory(string connectionString, Action<IServiceCollection>? configureServices) : WebApplicationFactory<Program>
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseSetting("ConnectionStrings:MDaktari", connectionString);
+            if (configureServices is not null) builder.ConfigureServices(configureServices);
         }
     }
 }
